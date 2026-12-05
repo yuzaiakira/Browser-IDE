@@ -1,0 +1,54 @@
+# Browser IDE
+
+Browser IDE is a local-first, static coding workspace for GitHub Pages. It gives a project a familiar editor layout while keeping the source files in the browser instead of requiring a backend server.
+
+## What is included
+
+- CodeMirror editor with language-aware highlighting for JavaScript, TypeScript, Python, HTML, CSS, JSON, Markdown, Java, C/C++, Rust and Go.
+- Persistent projects using IndexedDB, with a local-storage fallback.
+- Project explorer with nested folders, tabs, rename, delete, new file and new folder actions.
+- Open a local folder with the File System Access API, with a directory-input fallback.
+- Save back to a local folder where the browser supports it.
+- Import and export complete projects as ZIP archives.
+- Isolated HTML/CSS/JavaScript preview.
+- JavaScript execution in a sandboxed iframe.
+- Python execution through Pyodide/WebAssembly, loaded only when Python is run.
+- A configurable execution bridge for C, C++, Java, Go, Rust, Ruby and shell-like languages.
+- A GitHub Pages deployment workflow with no build server required.
+
+## Run locally
+
+The app is intentionally static. Serve the repository over HTTP so browser modules and IndexedDB work as expected:
+
+```bash
+python3 -m http.server 4173
+```
+
+Then open <http://localhost:4173>.
+
+## GitHub Pages
+
+The workflow in `.github/workflows/deploy-pages.yml` publishes the repository on every push to `main`. In the repository settings, set **Pages → Build and deployment → Source** to **GitHub Actions** once.
+
+## Execution notes
+
+JavaScript runs inside an isolated iframe and Python runs locally through Pyodide. C, C++, Java, Go, Rust, Ruby and shell files use the endpoint configured in the **Runtime** panel. The default endpoint is the public Piston-compatible service at `https://emkc.org/api/v2/piston/execute`; it may be unavailable, rate-limited, or blocked by a browser policy. Replace it with an executor you control when using the project seriously.
+
+Never send secrets or untrusted private source code to a remote execution endpoint.
+
+## Project structure
+
+```text
+.
+├── index.html
+├── styles.css
+├── src/main.js
+├── tests/smoke.mjs
+└── .github/workflows/deploy-pages.yml
+```
+
+The project has no application backend and does not upload local files unless the user explicitly runs a language through the configured remote bridge.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,9 @@
+{
+  "name": "browser-ide",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A local-first multi-language browser IDE for GitHub Pages.",
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}
