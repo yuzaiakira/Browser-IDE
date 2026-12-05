@@ -37,7 +37,7 @@
           <button class="top-action" data-action="import-zip" title="Import a ZIP project">
             <span class="action-icon">⇩</span><span>Import</span>
           </button>
-          <button class="top-action" data-action="save-project" title="Save the project locally (Ctrl+S)">
+          <button class="top-action" data-action="save-project" title="Write the workspace to a local folder">
             <span class="action-icon">⌘</span><span>Save</span>
           </button>
           <button class="top-action primary" data-action="export-project" title="Download the project as a ZIP archive">
@@ -54,13 +54,14 @@
       <main class="workspace">
         <aside class="activitybar" aria-label="Primary navigation">
           <button class="activity-button active" data-panel="explorer" title="Explorer" aria-label="Explorer">▱</button>
-          <button class="activity-button" data-panel="search" title="Search (coming soon)" aria-label="Search">⌕</button>
-          <button class="activity-button" data-panel="source" title="Source control" aria-label="Source control">⑂</button>
+          <button class="activity-button" data-panel="search" title="Search in workspace" aria-label="Search in workspace">⌕</button>
+          <button class="activity-button" data-panel="source" title="Workspace changes" aria-label="Workspace changes">⑂</button>
           <span class="activity-spacer"></span>
           <button class="activity-button" data-action="help" title="Keyboard shortcuts" aria-label="Help">?</button>
         </aside>
 
-        <section class="sidebar" id="explorer-panel" aria-label="File explorer">
+        <section class="sidebar" id="sidebar-panel" aria-label="Workspace tools">
+          <div id="explorer-view" class="sidebar-view">
           <div class="sidebar-heading">
             <span>Explorer</span>
             <button class="icon-button small" data-action="toggle-sidebar" aria-label="Collapse explorer">‹</button>
@@ -83,6 +84,30 @@
           <div class="sidebar-tip">
             <span class="tip-icon">⌁</span>
             <p>Files are saved in this browser automatically. Export a ZIP when you want a portable copy.</p>
+          </div>
+          </div>
+
+          <div id="search-view" class="sidebar-view" hidden>
+            <div class="sidebar-heading">
+              <span>Search</span>
+              <button class="icon-button small" data-action="toggle-sidebar" aria-label="Collapse search">‹</button>
+            </div>
+            <div class="search-panel">
+              <label class="search-field"><span>Find in workspace</span><input id="search-query" type="search" autocomplete="off" spellcheck="false" placeholder="Search files…" /></label>
+              <label class="search-field"><span>Replace with</span><input id="search-replace" type="text" autocomplete="off" spellcheck="false" placeholder="Optional replacement" /></label>
+              <div class="search-options"><label><input id="search-case" type="checkbox" /> Match case</label><label><input id="search-word" type="checkbox" /> Whole word</label></div>
+              <button class="outline-button full" data-action="replace-search">Replace all matches</button>
+            </div>
+            <div id="search-results" class="search-results"><div class="sidebar-empty">Type a search query to scan this workspace.</div></div>
+          </div>
+
+          <div id="source-view" class="sidebar-view" hidden>
+            <div class="sidebar-heading">
+              <span>Workspace changes</span>
+              <button class="icon-button small" data-action="toggle-sidebar" aria-label="Collapse changes">‹</button>
+            </div>
+            <div class="source-summary"><span class="eyebrow">Session view</span><p>Compare this session with the last clean snapshot. Browser saves remain automatic.</p><button class="outline-button full" data-action="mark-clean">Mark all clean</button></div>
+            <div id="source-list" class="source-list"></div>
           </div>
         </section>
 
@@ -215,10 +240,18 @@
       </section>
       <section id="help-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="help-title" hidden>
         <div class="modal-heading"><div><span class="eyebrow">Quick reference</span><h2 id="help-title">Keyboard shortcuts</h2></div><button class="icon-button" data-action="close-modal">×</button></div>
-        <div class="shortcut-list"><div><span>Save locally</span><kbd>Ctrl / ⌘</kbd><kbd>S</kbd></div><div><span>Export ZIP</span><kbd>Ctrl / ⌘</kbd><kbd>Shift</kbd><kbd>S</kbd></div><div><span>Run or stop active file</span><kbd>Ctrl / ⌘</kbd><kbd>Enter</kbd></div><div><span>Close active tab</span><kbd>Ctrl / ⌘</kbd><kbd>W</kbd></div></div>
+        <div class="shortcut-list"><div><span>Save in browser</span><kbd>Ctrl / ⌘</kbd><kbd>S</kbd></div><div><span>Export ZIP</span><kbd>Ctrl / ⌘</kbd><kbd>Shift</kbd><kbd>S</kbd></div><div><span>Search workspace</span><kbd>Ctrl / ⌘</kbd><kbd>Shift</kbd><kbd>F</kbd></div><div><span>Command palette</span><kbd>Ctrl / ⌘</kbd><kbd>P</kbd></div><div><span>Run or stop active file</span><kbd>Ctrl / ⌘</kbd><kbd>Enter</kbd></div><div><span>Close active tab</span><kbd>Ctrl / ⌘</kbd><kbd>W</kbd></div></div>
         <div class="modal-footer"><button class="outline-button" data-action="close-modal">Done</button></div>
       </section>
     </div>
+
+    <section id="command-palette" class="command-palette" role="dialog" aria-modal="true" aria-labelledby="command-palette-title" hidden>
+      <div class="command-palette-card">
+        <div class="command-palette-heading"><span id="command-palette-title">Command Palette</span><kbd>Esc</kbd></div>
+        <input id="command-query" type="search" autocomplete="off" spellcheck="false" placeholder="Type a command…" />
+        <div id="command-list" class="command-list"></div>
+      </div>
+    </section>
 
     <input id="directory-input" type="file" webkitdirectory directory multiple hidden />
     <input id="zip-input" type="file" accept=".zip,application/zip" hidden />
