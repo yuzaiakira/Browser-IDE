@@ -16,7 +16,7 @@ Browser IDE is a local-first, static coding workspace for GitHub Pages. It gives
 - Import and export complete projects as ZIP archives.
 - ZIP and folder imports reject unsafe traversal paths and enforce file/count limits.
 - Isolated HTML/CSS/JavaScript preview.
-- JavaScript execution in a sandboxed iframe.
+- JavaScript and TypeScript execution in a sandboxed iframe; TypeScript is transpiled in the browser.
 - Python execution through Pyodide/WebAssembly, loaded only when Python is run.
 - A configurable execution bridge for C, C++, Java, Go, Rust, Ruby and shell-like languages.
 - Terminal-style output with optional `stdin`, exit codes, elapsed time and a stop action.

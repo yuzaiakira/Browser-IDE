@@ -106,6 +106,7 @@ const state = {
   dirty: false,
   consoleCollapsed: false,
   pyodidePromise: null,
+  typescriptPromise: null,
   activeRun: null,
   runSequence: 0,
   settings: {
@@ -836,20 +837,48 @@ function showPreview(html) { const frame = $("#preview-frame"); frame.srcdoc = h
 
 function workspaceFile(...names) { return names.map((name) => state.project.entries.find((entry) => entry.path === name && isFile(entry))).find(Boolean); }
 
-function buildPreviewDocument() {
+function workspaceEntryForReference(reference, basePath = "") {
+  const raw = String(reference || "").split(/[?#]/)[0];
+  if (!raw || raw.startsWith("#") || /^(?:[a-z]+:|\/\/)/i.test(raw)) return null;
+  const base = raw.startsWith("/") ? raw.slice(1) : `${parentPath(basePath)}/${raw}`;
+  const candidates = [normalizePath(base), normalizePath(raw), `src/${normalizePath(raw)}`].filter(Boolean);
+  return candidates.map((path) => findEntry(path)).find((entry) => entry && isFile(entry)) || null;
+}
+
+function inlineWorkspaceAssets(html, basePath) {
+  html = html.replace(/<link\b[^>]*\bhref=["']([^"']+)["'][^>]*>/gi, (tag, reference) => {
+    if (!/\bstylesheet\b/i.test(tag)) return tag;
+    const entry = workspaceEntryForReference(reference, basePath);
+    return entry ? `<style data-browser-ide-source="${escapeHtml(entry.path)}">${entry.content}</style>` : tag;
+  });
+  html = html.replace(/<script\b([^>]*)\bsrc=["']([^"']+)["'][^>]*><\/script>/gi, (tag, attributes, reference) => {
+    const entry = workspaceEntryForReference(reference, basePath);
+    if (!entry) return tag;
+    const safeScript = entry.content.replace(/<\/script/gi, "<\\/script");
+    const moduleType = /\btype=["']module["']/i.test(attributes) ? " type=\"module\"" : "";
+    return `<script${moduleType} data-browser-ide-source="${escapeHtml(entry.path)}">${safeScript}</script>`;
+  });
+  return html;
+}
+
+function buildPreviewDocument(activeEntry = findEntry(state.currentPath)) {
+  const activeLanguage = activeEntry ? fileLanguage(activeEntry.path) : "";
   const index = workspaceFile("index.html", "src/index.html");
-  let html = index?.content || (state.currentPath && ["html", "css", "javascript"].includes(fileLanguage(state.currentPath)) ? findEntry(state.currentPath)?.content || "" : "");
+  const page = activeLanguage === "html" ? activeEntry : index;
+  let html = page?.content || "";
+  if (!html && activeEntry && activeLanguage === "css") html = `<!doctype html><html><head><meta charset='utf-8'><title>Browser IDE preview</title><style>${activeEntry.content}</style></head><body></body></html>`;
+  if (!html && activeEntry && activeLanguage === "javascript") {
+    const safeScript = activeEntry.content.replace(/<\/script/gi, "<\\/script");
+    html = `<!doctype html><html><head><meta charset='utf-8'><title>Browser IDE preview</title></head><body><script type="module">${safeScript}</script></body></html>`;
+  }
   if (!html) html = "<!doctype html><html><head><meta charset='utf-8'><title>Browser IDE preview</title></head><body></body></html>";
+  html = inlineWorkspaceAssets(html, page?.path || activeEntry?.path || "index.html");
   const cssFile = workspaceFile("src/styles.css", "styles.css", "style.css");
   const jsFile = workspaceFile("src/main.js", "main.js", "script.js");
-  if (cssFile) {
-    html = html.replace(/<link[^>]+href=["'][^"']*(?:styles|style)\.css[^"']*["'][^>]*>/i, `<style>${cssFile.content}</style>`);
-    if (!html.includes(cssFile.content)) html = html.replace(/<\/head>/i, `<style>${cssFile.content}</style></head>`);
-  }
-  if (jsFile) {
+  if (cssFile && !html.includes(`data-browser-ide-source="${cssFile.path}"`) && !html.includes(cssFile.content)) html = html.replace(/<\/head>/i, `<style data-browser-ide-source="${escapeHtml(cssFile.path)}">${cssFile.content}</style></head>`);
+  if (jsFile && !html.includes(`data-browser-ide-source="${jsFile.path}"`) && !html.includes(jsFile.content)) {
     const safeScript = jsFile.content.replace(/<\/script/gi, "<\\/script");
-    html = html.replace(/<script[^>]+src=["'][^"']*(?:main|script)\.js[^"']*["'][^>]*><\/script>/i, `<script type="module">${safeScript}</script>`);
-    if (!html.includes(safeScript)) html = html.replace(/<\/body>/i, `<script type="module">${safeScript}</script></body>`);
+    html = html.replace(/<\/body>/i, `<script type="module" data-browser-ide-source="${escapeHtml(jsFile.path)}">${safeScript}</script></body>`);
   }
   return html;
 }
@@ -868,8 +897,11 @@ async function runActiveFile() {
   const language = fileLanguage(entry.path);
   try {
     let exitCode = 0;
-    if (language === "html" || language === "css") { showPreview(buildPreviewDocument()); appendConsole("Preview updated.", "success"); }
-    else if (language === "javascript") await runJavaScript(entry.content, run);
+    if (language === "html" || language === "css") { showPreview(buildPreviewDocument(entry)); appendConsole("Preview updated.", "success"); }
+    else if (language === "javascript") {
+      const executable = ["ts", "tsx"].includes(extension(entry.path)) ? await transpileTypeScript(entry.content, entry.path) : entry.content;
+      await runJavaScript(executable, run);
+    }
     else if (language === "python") await runPython(entry.content, run);
     else exitCode = await runRemote(entry, run);
     if (isRunActive(run)) finishRun(run, exitCode);
@@ -931,6 +963,32 @@ async function runPython(code, run) {
   pyodide.setStderr({ batched: (text) => isRunActive(run) && appendConsole(text, "error") });
   const result = await pyodide.runPythonAsync(code);
   if (isRunActive(run) && result !== undefined && result !== null) appendConsole(String(result), "output");
+}
+
+async function transpileTypeScript(code, path) {
+  if (!state.typescriptPromise) {
+    appendConsole("Loading TypeScript compiler…", "info");
+    state.typescriptPromise = import("https://esm.sh/typescript@5.7.2?bundle");
+  }
+  const module = await state.typescriptPromise;
+  const compiler = module.transpileModule ? module : module.default;
+  if (!compiler?.transpileModule) throw new Error("The TypeScript compiler could not be loaded.");
+  const result = compiler.transpileModule(code, {
+    fileName: path,
+    reportDiagnostics: true,
+    compilerOptions: {
+      target: compiler.ScriptTarget?.ES2022 || 7,
+      module: compiler.ModuleKind?.ESNext || 99,
+      jsx: compiler.JsxEmit?.ReactJSX || 4,
+      sourceMap: false
+    }
+  });
+  const diagnostic = result.diagnostics?.find((item) => item.category === compiler.DiagnosticCategory?.Error);
+  if (diagnostic) {
+    const message = compiler.flattenDiagnosticMessageText(diagnostic.messageText, "\n");
+    throw new Error(`TypeScript error: ${message}`);
+  }
+  return result.outputText;
 }
 
 const remoteLanguages = {
