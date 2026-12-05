@@ -62,6 +62,18 @@ Never send secrets or untrusted private source code to a remote execution endpoi
 
 The project has no application backend and does not upload local files unless the user explicitly runs a language through the configured remote bridge. Saved projects remain in the browser's IndexedDB store, and the **Workspace** menu in the explorer switches between them.
 
+## Completion status
+
+| Phase | Scope | Status |
+| --- | --- | --- |
+| 0 | Editor shell, persistence, file tree, preview, runtime bridge | Complete |
+| 1 | Multi-project manager, workspace search, replace, change tracking and Command Palette | Complete |
+| 2 | Safe folder/ZIP import, empty-folder export, import limits and remote diagnostics | Complete |
+| 3 | TypeScript execution, local asset resolution in Preview and release cache invalidation | Complete |
+| 4 | Smoke checks, syntax checks, GitHub Pages deployment and live browser qualification | Complete |
+
+The release qualification checks `npm test`, JavaScript syntax for the app and service worker, a successful Pages workflow, and live interaction with Search, Command Palette, Workspace Changes and the isolated Preview. C, C++, Java, Go, Rust, Ruby and Bash intentionally remain remote-bridge runtimes because GitHub Pages cannot provide a local compiler process; the endpoint is configurable and the limitation is surfaced in the Runtime panel.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

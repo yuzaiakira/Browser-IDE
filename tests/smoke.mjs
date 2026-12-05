@@ -21,6 +21,8 @@ assert.match(index, /id="search-query"/);
 assert.match(index, /id="source-view"/);
 assert.match(index, /id="command-palette"/);
 assert.match(index, /src="src\/main\.js\?v=/);
+assert.match(index, /styles\.css\?v=0\.5\.0/);
+assert.match(index, /src="src\/main\.js\?v=0\.5\.0"/);
 assert.match(index, /JavaScript · TypeScript/);
 assert.match(app, /indexedDB/);
 assert.match(app, /runPython/);
@@ -45,6 +47,7 @@ assert.doesNotMatch(index, /Search \(coming soon\)/);
 assert.match(readme, /GitHub Pages/);
 assert.match(readme, /Multi-project manager/);
 assert.match(serviceWorker, /APP_CACHE/);
+assert.match(serviceWorker, /browser-ide-v0\.5\.0/);
 assert.match(manifest, /"display": "standalone"/);
 
 await access(".github/workflows/deploy-pages.yml");
