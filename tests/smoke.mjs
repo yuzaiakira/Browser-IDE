@@ -11,7 +11,7 @@ assert.match(index, /id="file-tree"/);
 assert.match(index, /id="preview-frame"/);
 assert.match(index, /id="stdin-input"/);
 assert.match(index, /id="runtime-language"/);
-assert.match(index, /src="src\/main\.js"/);
+assert.match(index, /src="src\/main\.js\?v=/);
 assert.match(app, /indexedDB/);
 assert.match(app, /runPython/);
 assert.match(app, /AbortController/);
