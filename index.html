@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#111827" />
+    <meta
+      name="description"
+      content="Browser IDE is a local-first, multi-language development workspace that runs entirely in your browser."
+    />
+    <title>Browser IDE</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%236f8cff'/%3E%3Cpath d='m18 24 10 8-10 8M34 42h12' stroke='white' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand" aria-label="Browser IDE">
+          <span class="brand-mark" aria-hidden="true">&gt;_</span>
+          <span class="brand-copy">
+            <strong>Browser IDE</strong>
+            <small>local-first workspace</small>
+          </span>
+        </div>
+
+        <nav class="top-actions" aria-label="Project actions">
+          <button class="top-action" data-action="new-project" title="Create a new project">
+            <span class="action-icon">＋</span><span>New</span>
+          </button>
+          <button class="top-action" data-action="open-project" title="Open a local folder">
+            <span class="action-icon">↥</span><span>Open</span>
+          </button>
+          <button class="top-action" data-action="import-zip" title="Import a ZIP project">
+            <span class="action-icon">⇩</span><span>Import</span>
+          </button>
+          <button class="top-action" data-action="save-project" title="Save the project locally (Ctrl+S)">
+            <span class="action-icon">⌘</span><span>Save</span>
+          </button>
+          <button class="top-action primary" data-action="export-project" title="Download the project as a ZIP archive">
+            <span class="action-icon">↓</span><span>Export</span>
+          </button>
+        </nav>
+
+        <div class="top-status">
+          <span class="local-pill"><i></i> Local mode</span>
+          <button class="icon-button" data-action="settings" aria-label="Open settings" title="Settings">⚙</button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <aside class="activitybar" aria-label="Primary navigation">
+          <button class="activity-button active" data-panel="explorer" title="Explorer" aria-label="Explorer">▱</button>
+          <button class="activity-button" data-panel="search" title="Search (coming soon)" aria-label="Search">⌕</button>
+          <button class="activity-button" data-panel="source" title="Source control" aria-label="Source control">⑂</button>
+          <span class="activity-spacer"></span>
+          <button class="activity-button" data-action="help" title="Keyboard shortcuts" aria-label="Help">?</button>
+        </aside>
+
+        <section class="sidebar" id="explorer-panel" aria-label="File explorer">
+          <div class="sidebar-heading">
+            <span>Explorer</span>
+            <button class="icon-button small" data-action="toggle-sidebar" aria-label="Collapse explorer">‹</button>
+          </div>
+          <div class="project-heading">
+            <div>
+              <span class="eyebrow">Workspace</span>
+              <strong id="project-name">starter-project</strong>
+            </div>
+            <button class="icon-button small" data-action="project-menu" aria-label="Project menu">•••</button>
+          </div>
+          <div class="file-actions" aria-label="File actions">
+            <button data-action="new-file" title="New file">＋ file</button>
+            <button data-action="new-folder" title="New folder">＋ folder</button>
+            <button data-action="refresh-tree" title="Refresh explorer">↻</button>
+          </div>
+          <div class="tree-scroll">
+            <div id="file-tree" class="file-tree" role="tree" aria-label="Project files"></div>
+          </div>
+          <div class="sidebar-tip">
+            <span class="tip-icon">⌁</span>
+            <p>Files are saved in this browser automatically. Export a ZIP when you want a portable copy.</p>
+          </div>
+        </section>
+
+        <section class="main-column">
+          <div class="editor-toolbar">
+            <div class="breadcrumbs" id="breadcrumbs">
+              <span class="muted">Workspace</span><span>/</span><strong>starter-project</strong>
+            </div>
+            <div class="editor-actions">
+              <span id="dirty-indicator" class="dirty-indicator" hidden>Unsaved</span>
+              <button class="toolbar-button" data-action="format-file" title="Format the active file">⌘ Format</button>
+              <button class="run-button" data-action="run" title="Run the active file">▶ <span>Run</span></button>
+            </div>
+          </div>
+
+          <div class="tabs" id="tabs" role="tablist" aria-label="Open files"></div>
+
+          <div class="editor-stage">
+            <div id="editor" class="editor" aria-label="Code editor"></div>
+            <div id="empty-editor" class="empty-editor" hidden>
+              <div class="empty-logo">&gt;_</div>
+              <h2>Your workspace is ready</h2>
+              <p>Choose a file from the explorer or create one to start coding.</p>
+              <div class="empty-actions">
+                <button class="outline-button" data-action="new-file">Create file</button>
+                <button class="outline-button" data-action="open-project">Open folder</button>
+              </div>
+            </div>
+          </div>
+
+          <section class="console-panel" id="console-panel" aria-label="Console">
+            <div class="panel-heading">
+              <div class="panel-tabs">
+                <button class="panel-tab active" data-console-tab="output">Output</button>
+                <button class="panel-tab" data-console-tab="problems">Problems <span id="problem-count" class="count-badge" hidden>0</span></button>
+              </div>
+              <div class="panel-actions">
+                <span id="runtime-label" class="runtime-label">Ready</span>
+                <button class="icon-button small" data-action="clear-console" title="Clear output">⌫</button>
+                <button class="icon-button small" data-action="toggle-console" title="Toggle console">⌄</button>
+              </div>
+            </div>
+            <div class="console-body" id="console-body">
+              <div id="console-output" class="console-output" aria-live="polite">
+                <div class="console-welcome"><span class="console-prompt">›</span> Run a file to see its output here.</div>
+              </div>
+              <div id="problems-output" class="problems-output" hidden>
+                <div class="console-welcome"><span class="console-prompt">✓</span> No problems detected.</div>
+              </div>
+            </div>
+          </section>
+        </section>
+
+        <aside class="right-panel" aria-label="Preview and runtime">
+          <div class="right-heading">
+            <div class="panel-tabs">
+              <button class="panel-tab active" data-right-tab="preview">Preview</button>
+              <button class="panel-tab" data-right-tab="runtime">Runtime</button>
+            </div>
+            <button class="icon-button small" data-action="toggle-right-panel" aria-label="Collapse preview">›</button>
+          </div>
+
+          <div id="preview-view" class="right-view">
+            <div class="preview-toolbar">
+              <span class="preview-address"><i></i> browser-preview / local</span>
+              <button class="icon-button small" data-action="refresh-preview" title="Refresh preview">↻</button>
+            </div>
+            <div class="preview-frame-wrap">
+              <iframe id="preview-frame" title="Browser preview" sandbox="allow-scripts"></iframe>
+              <div id="preview-empty" class="preview-empty">
+                <span class="preview-empty-icon">◈</span>
+                <strong>Preview is ready</strong>
+                <p>Run an HTML, CSS, or JavaScript file to see it here.</p>
+              </div>
+            </div>
+            <div class="preview-note">
+              <span>ⓘ</span> Preview runs in an isolated browser frame. It cannot access your workspace files directly.
+            </div>
+          </div>
+
+          <div id="runtime-view" class="right-view" hidden>
+            <div class="runtime-card">
+              <span class="eyebrow">Execution bridge</span>
+              <h3>Run more languages</h3>
+              <p>JavaScript and Python run in your browser. C, C++, Java, Go and Rust use the endpoint below.</p>
+              <label for="runtime-endpoint">Remote executor endpoint</label>
+              <input id="runtime-endpoint" type="url" spellcheck="false" value="https://emkc.org/api/v2/piston/execute" />
+              <button class="outline-button full" data-action="save-runtime">Save endpoint</button>
+              <div class="runtime-warning"><span>!</span> Only run code you trust when using a remote executor.</div>
+            </div>
+            <div class="runtime-list">
+              <div><span class="runtime-dot in-browser"></span><strong>JavaScript</strong><small>Sandboxed iframe</small></div>
+              <div><span class="runtime-dot in-browser"></span><strong>Python</strong><small>Pyodide / WebAssembly</small></div>
+              <div><span class="runtime-dot remote"></span><strong>C · C++ · Java</strong><small>Remote bridge</small></div>
+              <div><span class="runtime-dot remote"></span><strong>Go · Rust · Ruby</strong><small>Remote bridge</small></div>
+            </div>
+          </div>
+        </aside>
+      </main>
+
+      <footer class="statusbar">
+        <div class="status-left"><span class="status-branch">⑂ main</span><span id="status-message">Ready</span></div>
+        <div class="status-right"><span id="cursor-position">Ln 1, Col 1</span><span id="file-encoding">UTF-8</span><span id="current-language">Plain Text</span><span>Local</span></div>
+      </footer>
+    </div>
+
+    <div id="modal-backdrop" class="modal-backdrop" hidden>
+      <section id="settings-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
+        <div class="modal-heading"><div><span class="eyebrow">Browser IDE</span><h2 id="settings-title">Settings</h2></div><button class="icon-button" data-action="close-modal">×</button></div>
+        <div class="settings-grid">
+          <div class="setting-row"><div><strong>Local persistence</strong><p>IndexedDB keeps projects available after a browser restart.</p></div><span class="setting-state good">Enabled</span></div>
+          <div class="setting-row"><div><strong>Editor theme</strong><p>Dark workspace theme with language-aware highlighting.</p></div><span class="setting-state">Graphite</span></div>
+          <div class="setting-row"><div><strong>Remote execution</strong><p>Used only for languages that cannot run in the browser.</p></div><button class="link-button" data-action="open-runtime">Configure</button></div>
+        </div>
+        <div class="modal-footer"><button class="outline-button" data-action="close-modal">Done</button></div>
+      </section>
+      <section id="help-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="help-title" hidden>
+        <div class="modal-heading"><div><span class="eyebrow">Quick reference</span><h2 id="help-title">Keyboard shortcuts</h2></div><button class="icon-button" data-action="close-modal">×</button></div>
+        <div class="shortcut-list"><div><span>Save locally</span><kbd>Ctrl / ⌘</kbd><kbd>S</kbd></div><div><span>Export ZIP</span><kbd>Ctrl / ⌘</kbd><kbd>Shift</kbd><kbd>S</kbd></div><div><span>Run active file</span><kbd>Ctrl / ⌘</kbd><kbd>Enter</kbd></div><div><span>Close active tab</span><kbd>Ctrl / ⌘</kbd><kbd>W</kbd></div></div>
+        <div class="modal-footer"><button class="outline-button" data-action="close-modal">Done</button></div>
+      </section>
+    </div>
+
+    <input id="directory-input" type="file" webkitdirectory directory multiple hidden />
+    <input id="zip-input" type="file" accept=".zip,application/zip" hidden />
+    <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js" defer></script>
+    <script type="module" src="src/main.js"></script>
+  </body>
+</html>
