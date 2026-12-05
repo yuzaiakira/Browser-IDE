@@ -14,6 +14,8 @@ Browser IDE is a local-first, static coding workspace for GitHub Pages. It gives
 - JavaScript execution in a sandboxed iframe.
 - Python execution through Pyodide/WebAssembly, loaded only when Python is run.
 - A configurable execution bridge for C, C++, Java, Go, Rust, Ruby and shell-like languages.
+- Terminal-style output with optional `stdin`, exit codes, elapsed time and a stop action.
+- Runtime language/version controls and an `AbortController`-backed cancel path for remote runs.
 - A GitHub Pages deployment workflow with no build server required.
 
 ## Run locally
@@ -32,7 +34,9 @@ The workflow in `.github/workflows/deploy-pages.yml` publishes the repository on
 
 ## Execution notes
 
-JavaScript runs inside an isolated iframe and Python runs locally through Pyodide. C, C++, Java, Go, Rust, Ruby and shell files use the endpoint configured in the **Runtime** panel. The default endpoint is the public Piston-compatible service at `https://emkc.org/api/v2/piston/execute`; it may be unavailable, rate-limited, or blocked by a browser policy. Replace it with an executor you control when using the project seriously.
+JavaScript runs inside an isolated iframe and Python runs locally through Pyodide. C, C++, Java, Go, Rust, Ruby and shell files use the endpoint configured in the **Runtime** panel. The terminal sends the text from the `stdin` box before the process starts and displays stdout, stderr, compiler output, exit code and duration. Remote runs can be stopped through `AbortController` when the endpoint supports request cancellation.
+
+The default endpoint is the public Piston-compatible service at `https://emkc.org/api/v2/piston/execute`; it may be unavailable, rate-limited, or blocked by a browser policy. Replace it with an executor you control when using the project seriously. Python code that is already running in WebAssembly cannot always be interrupted immediately; the UI suppresses stale output and reports the stop request.
 
 Never send secrets or untrusted private source code to a remote execution endpoint.
 

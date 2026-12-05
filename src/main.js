@@ -101,7 +101,13 @@ const state = {
   dirty: false,
   consoleCollapsed: false,
   pyodidePromise: null,
-  settings: { runtimeEndpoint: localStorage.getItem("browser-ide-runtime-endpoint") || DEFAULT_RUNTIME_ENDPOINT }
+  activeRun: null,
+  runSequence: 0,
+  settings: {
+    runtimeEndpoint: localStorage.getItem("browser-ide-runtime-endpoint") || DEFAULT_RUNTIME_ENDPOINT,
+    runtimeLanguage: localStorage.getItem("browser-ide-runtime-language") || "auto",
+    runtimeVersion: localStorage.getItem("browser-ide-runtime-version") || "*"
+  }
 };
 
 function createProject(name = "starter-project", entries = defaultFiles) {
@@ -396,11 +402,67 @@ function appendConsole(message, type = "output") {
   const line = document.createElement("div"); line.className = `console-line ${type}`;
   const time = document.createElement("span"); time.className = "console-time"; time.textContent = now();
   const content = document.createElement("span"); content.className = "console-message"; content.textContent = String(message);
-  line.append(time, content); output.append(line); output.parentElement.scrollTop = output.parentElement.scrollHeight;
+  line.append(time, content); output.append(line); output.scrollTop = output.scrollHeight;
 }
 
-function clearConsole() { $("#console-output").innerHTML = `<div class="console-welcome"><span class="console-prompt">›</span> Run a file to see its output here.</div>`; $("#problems-output").innerHTML = `<div class="console-welcome"><span class="console-prompt">✓</span> No problems detected.</div>`; $("#problem-count").hidden = true; }
+function clearConsole() { $("#console-output").innerHTML = `<div class="console-welcome"><span class="console-prompt">›</span> Run a file to open its terminal output here.</div>`; $("#problems-output").innerHTML = `<div class="console-welcome"><span class="console-prompt">✓</span> No problems detected.</div>`; $("#problem-count").hidden = true; }
 function setRuntimeLabel(value) { $("#runtime-label").textContent = value; }
+
+function showOutputTab() {
+  $("#console-output").hidden = false;
+  $("#problems-output").hidden = true;
+  $$(`[data-console-tab]`).forEach((button) => button.classList.toggle("active", button.dataset.consoleTab === "output"));
+}
+
+function updateRunControls(running) {
+  const runButton = $(".run-button");
+  runButton.classList.toggle("running", running);
+  runButton.title = running ? "Stop the current run" : "Run the active file";
+  $("#run-label").textContent = running ? "Running" : "Run";
+  $(".stop-button").hidden = !running;
+}
+
+function isRunActive(run) { return state.activeRun?.id === run.id && !run.canceled; }
+
+function startRun(entry) {
+  const run = {
+    id: ++state.runSequence,
+    entryPath: entry.path,
+    startedAt: performance.now(),
+    controller: new AbortController(),
+    canceled: false,
+    cancel: null
+  };
+  state.activeRun = run;
+  updateRunControls(true);
+  return run;
+}
+
+function stopActiveRun() {
+  const run = state.activeRun;
+  if (!run) return;
+  showOutputTab();
+  run.canceled = true;
+  run.controller.abort();
+  run.cancel?.();
+  state.activeRun = null;
+  updateRunControls(false);
+  setRuntimeLabel("Stopped");
+  setStatus("Run stopped");
+  appendConsole("Process stopped by user.", "info");
+}
+
+function finishRun(run, code = 0) {
+  if (!isRunActive(run)) return;
+  const elapsed = Math.max(1, Math.round(performance.now() - run.startedAt));
+  appendConsole(`Process exited with code ${code} · ${elapsed} ms.`, code === 0 ? "success" : "error");
+  state.activeRun = null;
+  updateRunControls(false);
+  setRuntimeLabel(code === 0 ? "Ready" : `Exit ${code}`);
+  setStatus(code === 0 ? "Run completed" : "Run failed", code === 0 ? "success" : "error");
+}
+
+function getStdin() { return $("#stdin-input").value.replace(/\r\n/g, "\n"); }
 
 function showPreview(html) { const frame = $("#preview-frame"); frame.srcdoc = html; $("#preview-empty").hidden = true; }
 
@@ -425,39 +487,62 @@ function buildPreviewDocument() {
 }
 
 async function runActiveFile() {
+  if (state.activeRun) { stopActiveRun(); return; }
   syncEditorToFile();
   const entry = findEntry(state.currentPath);
   if (!entry || !isFile(entry)) { appendConsole("Select a file to run.", "error"); return; }
-  clearConsole(); setRuntimeLabel(`Running ${fileName(entry.path)}`); setStatus("Running…"); appendConsole(`› ${entry.path}`, "info");
+  const run = startRun(entry);
+  showOutputTab();
+  clearConsole();
+  setRuntimeLabel(`Running ${fileName(entry.path)}`);
+  setStatus("Running…");
+  appendConsole(`› ${entry.path}`, "info");
   const language = fileLanguage(entry.path);
   try {
+    let exitCode = 0;
     if (language === "html" || language === "css") { showPreview(buildPreviewDocument()); appendConsole("Preview updated.", "success"); }
-    else if (language === "javascript") await runJavaScript(entry.content);
-    else if (language === "python") await runPython(entry.content);
-    else await runRemote(entry);
-    setRuntimeLabel("Ready"); setStatus("Run completed", "success");
-  } catch (error) { appendConsole(error.message || error, "error"); setRuntimeLabel("Error"); setStatus("Run failed", "error"); }
+    else if (language === "javascript") await runJavaScript(entry.content, run);
+    else if (language === "python") await runPython(entry.content, run);
+    else exitCode = await runRemote(entry, run);
+    if (isRunActive(run)) finishRun(run, exitCode);
+  } catch (error) {
+    if (run.canceled || error?.name === "AbortError") return;
+    appendConsole(error.message || error, "error");
+    if (isRunActive(run)) {
+      state.activeRun = null;
+      updateRunControls(false);
+      setRuntimeLabel("Error");
+      setStatus("Run failed", "error");
+    }
+  }
 }
 
-function runJavaScript(code) {
-  return new Promise((resolve) => {
+function runJavaScript(code, run) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timeoutId;
+    const frame = $("#preview-frame");
     const safeCode = code.replace(/<\/script/gi, "<\\/script");
     const srcdoc = `<!doctype html><html><body><script type="module">
-      const send = (level, args) => parent.postMessage({ source: "browser-ide-runtime", level, args: args.map((value) => { try { return typeof value === "string" ? value : JSON.stringify(value, null, 2); } catch { return String(value); } }) }, "*");
+      const send = (level, args) => parent.postMessage({ source: "browser-ide-runtime", runId: ${run.id}, level, args: args.map((value) => { try { return typeof value === "string" ? value : JSON.stringify(value, null, 2); } catch { return String(value); } }) }, "*");
       for (const level of ["log", "info", "warn", "error"]) { const original = console[level]; console[level] = (...args) => { send(level === "warn" ? "info" : level, args); original(...args); }; }
       window.addEventListener("error", (event) => send("error", [event.message]));
       window.addEventListener("unhandledrejection", (event) => send("error", [event.reason]));
-      try { await (async () => { ${safeCode}\n })(); parent.postMessage({ source: "browser-ide-runtime", done: true }, "*"); } catch (error) { send("error", [error.stack || error.message || error]); parent.postMessage({ source: "browser-ide-runtime", done: true }, "*"); }
+      try { await (async () => { ${safeCode}\n })(); parent.postMessage({ source: "browser-ide-runtime", runId: ${run.id}, done: true }, "*"); } catch (error) { send("error", [error.stack || error.message || error]); parent.postMessage({ source: "browser-ide-runtime", runId: ${run.id}, done: true }, "*"); }
     <\/script></body></html>`;
-    const frame = $("#preview-frame");
+    const cleanup = () => { window.removeEventListener("message", handler); clearTimeout(timeoutId); };
+    const settle = (value) => { if (settled) return; settled = true; cleanup(); value instanceof Error ? reject(value) : resolve(value); };
     const handler = (event) => {
-      if (event.source !== frame.contentWindow || event.data?.source !== "browser-ide-runtime") return;
-      if (event.data.done) { window.removeEventListener("message", handler); resolve(); return; }
+      if (event.source !== frame.contentWindow || event.data?.source !== "browser-ide-runtime" || event.data.runId !== run.id) return;
+      if (event.data.done) { settle(0); return; }
       const type = event.data.level === "error" ? "error" : event.data.level === "info" ? "info" : "output";
       appendConsole(event.data.args.join(" "), type);
     };
-    window.addEventListener("message", handler); frame.srcdoc = srcdoc; $("#preview-empty").hidden = true;
-    setTimeout(() => { window.removeEventListener("message", handler); resolve(); }, 8000);
+    run.cancel = () => { frame.srcdoc = "<!doctype html><title>Stopped</title>"; settle(null); };
+    window.addEventListener("message", handler);
+    frame.srcdoc = srcdoc;
+    $("#preview-empty").hidden = true;
+    timeoutId = setTimeout(() => settle(new Error("JavaScript runtime timed out after 8 seconds.")), 8000);
   });
 }
 
@@ -469,12 +554,15 @@ async function loadPyodide() {
   return state.pyodidePromise;
 }
 
-async function runPython(code) {
+async function runPython(code, run) {
   const pyodide = await loadPyodide();
-  pyodide.setStdout({ batched: (text) => appendConsole(text, "output") });
-  pyodide.setStderr({ batched: (text) => appendConsole(text, "error") });
+  const inputLines = getStdin().split("\n");
+  let inputIndex = 0;
+  pyodide.setStdin({ stdin: () => inputLines[inputIndex++] ?? "" });
+  pyodide.setStdout({ batched: (text) => isRunActive(run) && appendConsole(text, "output") });
+  pyodide.setStderr({ batched: (text) => isRunActive(run) && appendConsole(text, "error") });
   const result = await pyodide.runPythonAsync(code);
-  if (result !== undefined && result !== null) appendConsole(String(result), "output");
+  if (isRunActive(run) && result !== undefined && result !== null) appendConsole(String(result), "output");
 }
 
 const remoteLanguages = {
@@ -483,15 +571,28 @@ const remoteLanguages = {
   php: { language: "php", version: "*" }, shell: { language: "bash", version: "*" }
 };
 
-async function runRemote(entry) {
-  const target = remoteLanguages[fileLanguage(entry.path)];
-  if (!target) { appendConsole(`No runtime is configured for ${fileLanguage(entry.path)} yet.`, "error"); return; }
+function runtimeTargetFor(entry) {
+  const automatic = remoteLanguages[fileLanguage(entry.path)];
+  const selectedLanguage = $("#runtime-language").value || state.settings.runtimeLanguage;
+  const language = selectedLanguage === "auto" ? automatic?.language : selectedLanguage;
+  if (!language) return null;
+  return { language, version: $("#runtime-version").value.trim() || "*" };
+}
+
+async function runRemote(entry, run) {
+  const target = runtimeTargetFor(entry);
+  if (!target) throw new Error(`No runtime is configured for ${fileLanguage(entry.path)} yet.`);
   appendConsole(`Sending ${fileName(entry.path)} to the configured executor…`, "info");
-  const response = await fetch(state.settings.runtimeEndpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ language: target.language, version: target.version, files: [{ name: fileName(entry.path), content: entry.content }] }) });
+  const response = await fetch(state.settings.runtimeEndpoint, { method: "POST", headers: { "Content-Type": "application/json" }, signal: run.controller.signal, body: JSON.stringify({ language: target.language, version: target.version, files: [{ name: fileName(entry.path), content: entry.content }], stdin: getStdin() }) });
   if (!response.ok) throw new Error(`Executor returned HTTP ${response.status}. Check the Runtime endpoint.`);
-  const data = await response.json(); const run = data.run || data;
-  if (run.stdout) appendConsole(run.stdout, "output"); if (run.stderr) appendConsole(run.stderr, "error");
-  if (typeof run.code === "number") appendConsole(`Process exited with code ${run.code}.`, run.code === 0 ? "success" : "error");
+  const data = await response.json();
+  const compile = data.compile || {};
+  const result = data.run || data;
+  if (compile.stdout) appendConsole(compile.stdout, "output");
+  if (compile.stderr) appendConsole(compile.stderr, "error");
+  if (result.stdout) appendConsole(result.stdout, "output");
+  if (result.stderr) appendConsole(result.stderr, "error");
+  return typeof result.code === "number" ? result.code : 0;
 }
 
 function refreshPreview() { showPreview(buildPreviewDocument()); appendConsole("Preview refreshed.", "info"); }
@@ -569,7 +670,7 @@ function setupEvents() {
   document.addEventListener("click", (event) => {
     const action = event.target.closest("[data-action]")?.dataset.action;
     if (action) {
-      const actions = { "new-project": newProject, "open-project": openProject, "import-zip": () => $("#zip-input").click(), "save-project": saveProjectToDisk, "export-project": exportProject, "new-file": askNewFile, "new-folder": askNewFolder, "refresh-tree": renderTree, run: runActiveFile, "clear-console": clearConsole, "refresh-preview": refreshPreview, "format-file": formatActiveFile, settings: () => showModal("settings-modal"), help: () => showModal("help-modal"), "close-modal": closeModal, "open-runtime": () => { closeModal(); switchRightTab("runtime"); }, "toggle-console": () => { state.consoleCollapsed = !state.consoleCollapsed; $("#console-body").style.display = state.consoleCollapsed ? "none" : "block"; }, "toggle-sidebar": () => { $(".sidebar").classList.toggle("is-hidden"); }, "toggle-right-panel": () => { $(".right-panel").classList.toggle("is-hidden"); }, "project-menu": () => { const next = prompt("Rename project", state.project.name); if (next?.trim()) { state.project.name = next.trim(); renderProjectMeta(); scheduleSave(); } }, "save-runtime": () => { state.settings.runtimeEndpoint = $("#runtime-endpoint").value.trim() || DEFAULT_RUNTIME_ENDPOINT; localStorage.setItem("browser-ide-runtime-endpoint", state.settings.runtimeEndpoint); setStatus("Runtime endpoint saved", "success"); appendConsole("Runtime endpoint saved.", "success"); } }; actions[action]?.(); return;
+      const actions = { "new-project": newProject, "open-project": openProject, "import-zip": () => $("#zip-input").click(), "save-project": saveProjectToDisk, "export-project": exportProject, "new-file": askNewFile, "new-folder": askNewFolder, "refresh-tree": renderTree, run: runActiveFile, "stop-run": stopActiveRun, "clear-console": clearConsole, "refresh-preview": refreshPreview, "format-file": formatActiveFile, settings: () => showModal("settings-modal"), help: () => showModal("help-modal"), "close-modal": closeModal, "open-runtime": () => { closeModal(); switchRightTab("runtime"); }, "toggle-console": () => { state.consoleCollapsed = !state.consoleCollapsed; $("#console-body").style.display = state.consoleCollapsed ? "none" : "block"; }, "toggle-sidebar": () => { $(".sidebar").classList.toggle("is-hidden"); }, "toggle-right-panel": () => { $(".right-panel").classList.toggle("is-hidden"); }, "project-menu": () => { const next = prompt("Rename project", state.project.name); if (next?.trim()) { state.project.name = next.trim(); renderProjectMeta(); scheduleSave(); } }, "save-runtime": () => { state.settings.runtimeEndpoint = $("#runtime-endpoint").value.trim() || DEFAULT_RUNTIME_ENDPOINT; state.settings.runtimeLanguage = $("#runtime-language").value || "auto"; state.settings.runtimeVersion = $("#runtime-version").value.trim() || "*"; localStorage.setItem("browser-ide-runtime-endpoint", state.settings.runtimeEndpoint); localStorage.setItem("browser-ide-runtime-language", state.settings.runtimeLanguage); localStorage.setItem("browser-ide-runtime-version", state.settings.runtimeVersion); setStatus("Runtime settings saved", "success"); appendConsole("Runtime settings saved.", "success"); } }; actions[action]?.(); return;
     }
     const rightTab = event.target.closest("[data-right-tab]")?.dataset.rightTab; if (rightTab) switchRightTab(rightTab);
     const consoleTab = event.target.closest("[data-console-tab]")?.dataset.consoleTab; if (consoleTab) { $("#console-output").hidden = consoleTab !== "output"; $("#problems-output").hidden = consoleTab !== "problems"; $$(`[data-console-tab]`).forEach((button) => button.classList.toggle("active", button.dataset.consoleTab === consoleTab)); }
@@ -577,7 +678,8 @@ function setupEvents() {
   $("#directory-input").addEventListener("change", (event) => importDirectoryFiles(event.target.files));
   $("#zip-input").addEventListener("change", (event) => event.target.files[0] && importZip(event.target.files[0]));
   $("#runtime-endpoint").value = state.settings.runtimeEndpoint;
-  window.addEventListener("message", (event) => { if (event.data?.source === "browser-ide-runtime" && event.data.level === "error") appendConsole(event.data.args?.join(" ") || "Runtime error", "error"); });
+  $("#runtime-language").value = state.settings.runtimeLanguage;
+  $("#runtime-version").value = state.settings.runtimeVersion;
   window.addEventListener("keydown", (event) => {
     const modifier = event.ctrlKey || event.metaKey; if (!modifier) return;
     if (event.key.toLowerCase() === "s") { event.preventDefault(); event.shiftKey ? exportProject() : saveProjectToDisk(); }

@@ -93,7 +93,7 @@
             <div class="editor-actions">
               <span id="dirty-indicator" class="dirty-indicator" hidden>Unsaved</span>
               <button class="toolbar-button" data-action="format-file" title="Format the active file">⌘ Format</button>
-              <button class="run-button" data-action="run" title="Run the active file">▶ <span>Run</span></button>
+              <button class="run-button" data-action="run" title="Run the active file">▶ <span id="run-label">Run</span></button>
             </div>
           </div>
 
@@ -115,18 +115,23 @@
           <section class="console-panel" id="console-panel" aria-label="Console">
             <div class="panel-heading">
               <div class="panel-tabs">
-                <button class="panel-tab active" data-console-tab="output">Output</button>
+                <button class="panel-tab active" data-console-tab="output">Terminal</button>
                 <button class="panel-tab" data-console-tab="problems">Problems <span id="problem-count" class="count-badge" hidden>0</span></button>
               </div>
               <div class="panel-actions">
-                <span id="runtime-label" class="runtime-label">Ready</span>
+                <span id="runtime-label" class="runtime-label">Idle</span>
+                <button class="stop-button" data-action="stop-run" title="Stop the current run" hidden>■ Stop</button>
                 <button class="icon-button small" data-action="clear-console" title="Clear output">⌫</button>
                 <button class="icon-button small" data-action="toggle-console" title="Toggle console">⌄</button>
               </div>
             </div>
             <div class="console-body" id="console-body">
+              <div class="stdin-panel">
+                <div class="stdin-heading"><span>Program input</span><span>stdin · optional</span></div>
+                <textarea id="stdin-input" spellcheck="false" placeholder="Enter input here. Each line is sent to the program when it starts."></textarea>
+              </div>
               <div id="console-output" class="console-output" aria-live="polite">
-                <div class="console-welcome"><span class="console-prompt">›</span> Run a file to see its output here.</div>
+                <div class="console-welcome"><span class="console-prompt">›</span> Run a file to open its terminal output here.</div>
               </div>
               <div id="problems-output" class="problems-output" hidden>
                 <div class="console-welcome"><span class="console-prompt">✓</span> No problems detected.</div>
@@ -169,6 +174,10 @@
               <p>JavaScript and Python run in your browser. C, C++, Java, Go and Rust use the endpoint below.</p>
               <label for="runtime-endpoint">Remote executor endpoint</label>
               <input id="runtime-endpoint" type="url" spellcheck="false" value="https://emkc.org/api/v2/piston/execute" />
+              <div class="runtime-fields">
+                <div><label for="runtime-language">Language</label><select id="runtime-language"><option value="auto">Auto from file</option><option value="c">C</option><option value="c++">C++</option><option value="java">Java</option><option value="go">Go</option><option value="rust">Rust</option><option value="ruby">Ruby</option><option value="bash">Bash</option></select></div>
+                <div><label for="runtime-version">Version</label><input id="runtime-version" type="text" spellcheck="false" value="*" placeholder="*" /></div>
+              </div>
               <button class="outline-button full" data-action="save-runtime">Save endpoint</button>
               <div class="runtime-warning"><span>!</span> Only run code you trust when using a remote executor.</div>
             </div>
@@ -200,7 +209,7 @@
       </section>
       <section id="help-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="help-title" hidden>
         <div class="modal-heading"><div><span class="eyebrow">Quick reference</span><h2 id="help-title">Keyboard shortcuts</h2></div><button class="icon-button" data-action="close-modal">×</button></div>
-        <div class="shortcut-list"><div><span>Save locally</span><kbd>Ctrl / ⌘</kbd><kbd>S</kbd></div><div><span>Export ZIP</span><kbd>Ctrl / ⌘</kbd><kbd>Shift</kbd><kbd>S</kbd></div><div><span>Run active file</span><kbd>Ctrl / ⌘</kbd><kbd>Enter</kbd></div><div><span>Close active tab</span><kbd>Ctrl / ⌘</kbd><kbd>W</kbd></div></div>
+        <div class="shortcut-list"><div><span>Save locally</span><kbd>Ctrl / ⌘</kbd><kbd>S</kbd></div><div><span>Export ZIP</span><kbd>Ctrl / ⌘</kbd><kbd>Shift</kbd><kbd>S</kbd></div><div><span>Run or stop active file</span><kbd>Ctrl / ⌘</kbd><kbd>Enter</kbd></div><div><span>Close active tab</span><kbd>Ctrl / ⌘</kbd><kbd>W</kbd></div></div>
         <div class="modal-footer"><button class="outline-button" data-action="close-modal">Done</button></div>
       </section>
     </div>
