@@ -166,6 +166,120 @@ async function listProjects() {
   }
 }
 
+async function deleteProjectRecord(id) {
+  try { await dbRequest("projects", "readwrite", (store) => store.delete(id)); }
+  catch { localStorage.removeItem(`browser-ide-project:${id}`); }
+  localStorage.removeItem(`browser-ide-project:${id}`);
+}
+
+function projectDate(project) {
+  return new Date(project.updatedAt || Date.now()).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+}
+
+async function renderProjectList() {
+  const list = $("#project-list");
+  if (!list) return;
+  list.replaceChildren();
+  const projects = (await listProjects()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  if (!projects.length) {
+    const empty = document.createElement("div");
+    empty.className = "project-list-empty";
+    empty.textContent = "No saved projects yet.";
+    list.append(empty);
+    return;
+  }
+  for (const project of projects) {
+    const row = document.createElement("article");
+    row.className = `project-item ${project.id === state.project?.id ? "current" : ""}`;
+    const icon = document.createElement("span");
+    icon.className = "project-item-icon";
+    icon.textContent = "▱";
+    const copy = document.createElement("div");
+    copy.className = "project-item-copy";
+    const name = document.createElement("div");
+    name.className = "project-item-name";
+    const nameText = document.createElement("span");
+    nameText.textContent = project.name || "untitled-project";
+    name.append(nameText);
+    if (project.id === state.project?.id) {
+      const badge = document.createElement("span");
+      badge.className = "project-current-badge";
+      badge.textContent = "active";
+      name.append(badge);
+    }
+    const meta = document.createElement("div");
+    meta.className = "project-item-meta";
+    meta.textContent = `${(project.entries || []).filter(isFile).length} files · ${projectDate(project)}`;
+    copy.append(name, meta);
+    const actions = document.createElement("div");
+    actions.className = "project-item-actions";
+    const open = document.createElement("button");
+    open.type = "button";
+    open.textContent = project.id === state.project?.id ? "Active" : "Open";
+    open.disabled = project.id === state.project?.id;
+    open.addEventListener("click", () => switchProject(project.id));
+    const rename = document.createElement("button");
+    rename.type = "button";
+    rename.textContent = "Rename";
+    rename.addEventListener("click", () => renameProject(project.id));
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "delete";
+    remove.textContent = "Delete";
+    remove.addEventListener("click", () => deleteSavedProject(project.id));
+    actions.append(open, rename, remove);
+    row.append(icon, copy, actions);
+    list.append(row);
+  }
+}
+
+async function switchProject(id) {
+  const target = (await listProjects()).find((project) => project.id === id);
+  if (!target || target.id === state.project?.id) return;
+  syncEditorToFile();
+  await saveWorkspace(true);
+  state.project = clone(target);
+  localStorage.setItem("browser-ide-last-project", state.project.id);
+  state.currentPath = firstFile()?.path || null;
+  state.openFiles = state.currentPath ? [state.currentPath] : [];
+  state.expandedPaths = new Set(state.project.entries.filter((entry) => entry.kind === "folder").map((entry) => entry.path));
+  renderAll();
+  if (state.currentPath) openFile(state.currentPath); else createEditor(null);
+  clearConsole();
+  closeModal();
+  appendConsole(`Opened ${state.project.name}.`, "success");
+}
+
+async function renameProject(id) {
+  const target = (await listProjects()).find((project) => project.id === id);
+  if (!target) return;
+  const next = prompt("Project name", target.name);
+  if (!next?.trim() || next.trim() === target.name) return;
+  target.name = next.trim();
+  target.updatedAt = Date.now();
+  await putProject(target);
+  if (target.id !== state.project?.id) localStorage.setItem("browser-ide-last-project", state.project.id);
+  if (target.id === state.project?.id) {
+    state.project.name = target.name;
+    state.project.updatedAt = target.updatedAt;
+    renderProjectMeta();
+  }
+  await renderProjectList();
+  setStatus("Project renamed", "success");
+}
+
+async function deleteSavedProject(id) {
+  if (id === state.project?.id) {
+    alert("Open another project before deleting the active one.");
+    return;
+  }
+  const target = (await listProjects()).find((project) => project.id === id);
+  if (!target || !confirm(`Delete ${target.name}?`)) return;
+  await deleteProjectRecord(id);
+  await renderProjectList();
+  setStatus("Project deleted", "success");
+}
+
 async function loadWorkspace() {
   const projects = await listProjects();
   const lastId = localStorage.getItem("browser-ide-last-project");
@@ -652,14 +766,21 @@ async function saveProjectToDisk() {
 
 async function newProject() {
   const name = prompt("Project name", "untitled-project"); if (!name) return;
+  await saveWorkspace(true);
   state.project = createProject(name, [{ path: "README.md", kind: "file", content: `# ${name}\n\nA new Browser IDE project.\n` }, { path: "src", kind: "folder" }, { path: "src/main.js", kind: "file", content: 'console.log("Hello from your new project!");\n' }]);
-  state.currentPath = "src/main.js"; state.openFiles = [state.currentPath]; state.expandedPaths = new Set(["src"]); await putProject(state.project); renderAll(); openFile(state.currentPath); clearConsole(); appendConsole(`Created ${name}.`, "success");
+  state.currentPath = "src/main.js"; state.openFiles = [state.currentPath]; state.expandedPaths = new Set(["src"]); await putProject(state.project); renderAll(); openFile(state.currentPath); clearConsole(); closeModal(); appendConsole(`Created ${name}.`, "success");
 }
 
 function renderAll() { renderTree(); renderTabs(); renderProjectMeta(); updateFileStatus(state.currentPath); }
 
 function showModal(id) { $("#modal-backdrop").hidden = false; $$(".modal", $("#modal-backdrop")).forEach((modal) => { modal.hidden = modal.id !== id; }); }
 function closeModal() { $("#modal-backdrop").hidden = true; }
+
+function registerServiceWorker() {
+  if (!("serviceWorker" in navigator)) return;
+  if (location.protocol !== "https:" && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") return;
+  navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => {});
+}
 
 function switchRightTab(tab) {
   $("#preview-view").hidden = tab !== "preview"; $("#runtime-view").hidden = tab !== "runtime";
@@ -670,7 +791,7 @@ function setupEvents() {
   document.addEventListener("click", (event) => {
     const action = event.target.closest("[data-action]")?.dataset.action;
     if (action) {
-      const actions = { "new-project": newProject, "open-project": openProject, "import-zip": () => $("#zip-input").click(), "save-project": saveProjectToDisk, "export-project": exportProject, "new-file": askNewFile, "new-folder": askNewFolder, "refresh-tree": renderTree, run: runActiveFile, "stop-run": stopActiveRun, "clear-console": clearConsole, "refresh-preview": refreshPreview, "format-file": formatActiveFile, settings: () => showModal("settings-modal"), help: () => showModal("help-modal"), "close-modal": closeModal, "open-runtime": () => { closeModal(); switchRightTab("runtime"); }, "toggle-console": () => { state.consoleCollapsed = !state.consoleCollapsed; $("#console-body").style.display = state.consoleCollapsed ? "none" : "block"; }, "toggle-sidebar": () => { $(".sidebar").classList.toggle("is-hidden"); }, "toggle-right-panel": () => { $(".right-panel").classList.toggle("is-hidden"); }, "project-menu": () => { const next = prompt("Rename project", state.project.name); if (next?.trim()) { state.project.name = next.trim(); renderProjectMeta(); scheduleSave(); } }, "save-runtime": () => { state.settings.runtimeEndpoint = $("#runtime-endpoint").value.trim() || DEFAULT_RUNTIME_ENDPOINT; state.settings.runtimeLanguage = $("#runtime-language").value || "auto"; state.settings.runtimeVersion = $("#runtime-version").value.trim() || "*"; localStorage.setItem("browser-ide-runtime-endpoint", state.settings.runtimeEndpoint); localStorage.setItem("browser-ide-runtime-language", state.settings.runtimeLanguage); localStorage.setItem("browser-ide-runtime-version", state.settings.runtimeVersion); setStatus("Runtime settings saved", "success"); appendConsole("Runtime settings saved.", "success"); } }; actions[action]?.(); return;
+      const actions = { "new-project": newProject, "open-project": openProject, "import-zip": () => $("#zip-input").click(), "save-project": saveProjectToDisk, "export-project": exportProject, "new-file": askNewFile, "new-folder": askNewFolder, "refresh-tree": renderTree, run: runActiveFile, "stop-run": stopActiveRun, "clear-console": clearConsole, "refresh-preview": refreshPreview, "format-file": formatActiveFile, settings: () => showModal("settings-modal"), help: () => showModal("help-modal"), "close-modal": closeModal, "open-runtime": () => { closeModal(); switchRightTab("runtime"); }, "toggle-console": () => { state.consoleCollapsed = !state.consoleCollapsed; $("#console-body").style.display = state.consoleCollapsed ? "none" : "block"; }, "toggle-sidebar": () => { $(".sidebar").classList.toggle("is-hidden"); }, "toggle-right-panel": () => { $(".right-panel").classList.toggle("is-hidden"); }, "project-menu": async () => { syncEditorToFile(); await saveWorkspace(true); showModal("projects-modal"); await renderProjectList(); }, "save-runtime": () => { state.settings.runtimeEndpoint = $("#runtime-endpoint").value.trim() || DEFAULT_RUNTIME_ENDPOINT; state.settings.runtimeLanguage = $("#runtime-language").value || "auto"; state.settings.runtimeVersion = $("#runtime-version").value.trim() || "*"; localStorage.setItem("browser-ide-runtime-endpoint", state.settings.runtimeEndpoint); localStorage.setItem("browser-ide-runtime-language", state.settings.runtimeLanguage); localStorage.setItem("browser-ide-runtime-version", state.settings.runtimeVersion); setStatus("Runtime settings saved", "success"); appendConsole("Runtime settings saved.", "success"); } }; actions[action]?.(); return;
     }
     const rightTab = event.target.closest("[data-right-tab]")?.dataset.rightTab; if (rightTab) switchRightTab(rightTab);
     const consoleTab = event.target.closest("[data-console-tab]")?.dataset.consoleTab; if (consoleTab) { $("#console-output").hidden = consoleTab !== "output"; $("#problems-output").hidden = consoleTab !== "problems"; $$(`[data-console-tab]`).forEach((button) => button.classList.toggle("active", button.dataset.consoleTab === consoleTab)); }
@@ -690,6 +811,7 @@ function setupEvents() {
 }
 
 async function boot() {
+  registerServiceWorker();
   try { await loadWorkspace(); } catch { state.project = createProject(); state.currentPath = firstFile()?.path || null; state.openFiles = state.currentPath ? [state.currentPath] : []; }
   setupEvents(); renderAll(); if (state.currentPath) openFile(state.currentPath); setStatus("Ready");
 }

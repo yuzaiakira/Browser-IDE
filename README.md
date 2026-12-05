@@ -6,6 +6,7 @@ Browser IDE is a local-first, static coding workspace for GitHub Pages. It gives
 
 - CodeMirror editor with language-aware highlighting for JavaScript, TypeScript, Python, HTML, CSS, JSON, Markdown, Java, C/C++, Rust and Go.
 - Persistent projects using IndexedDB, with a local-storage fallback.
+- Multi-project manager for opening, renaming, switching and deleting saved browser workspaces.
 - Project explorer with nested folders, tabs, rename, delete, new file and new folder actions.
 - Open a local folder with the File System Access API, with a directory-input fallback.
 - Save back to a local folder where the browser supports it.
@@ -17,6 +18,7 @@ Browser IDE is a local-first, static coding workspace for GitHub Pages. It gives
 - Terminal-style output with optional `stdin`, exit codes, elapsed time and a stop action.
 - Runtime language/version controls and an `AbortController`-backed cancel path for remote runs.
 - A GitHub Pages deployment workflow with no build server required.
+- Installable PWA shell with service-worker caching for repeat visits and offline startup after the first load.
 
 ## Run locally
 
@@ -47,11 +49,14 @@ Never send secrets or untrusted private source code to a remote execution endpoi
 ├── index.html
 ├── styles.css
 ├── src/main.js
+├── manifest.webmanifest
+├── sw.js
+├── icon.svg
 ├── tests/smoke.mjs
 └── .github/workflows/deploy-pages.yml
 ```
 
-The project has no application backend and does not upload local files unless the user explicitly runs a language through the configured remote bridge.
+The project has no application backend and does not upload local files unless the user explicitly runs a language through the configured remote bridge. Saved projects remain in the browser's IndexedDB store, and the **Workspace** menu in the explorer switches between them.
 
 ## License
 
