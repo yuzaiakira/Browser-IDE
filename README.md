@@ -8,9 +8,13 @@ Browser IDE is a local-first, static coding workspace for GitHub Pages. It gives
 - Persistent projects using IndexedDB, with a local-storage fallback.
 - Multi-project manager for opening, renaming, switching and deleting saved browser workspaces.
 - Project explorer with nested folders, tabs, rename, delete, new file and new folder actions.
+- Workspace-wide search with case/whole-word filters, line navigation and replace-all.
+- Command Palette (`Ctrl/⌘+P`) plus keyboard shortcuts for saving, searching, running and exporting.
+- Session change view for new, modified and deleted files with an explicit clean snapshot action.
 - Open a local folder with the File System Access API, with a directory-input fallback.
 - Save back to a local folder where the browser supports it.
 - Import and export complete projects as ZIP archives.
+- ZIP and folder imports reject unsafe traversal paths and enforce file/count limits.
 - Isolated HTML/CSS/JavaScript preview.
 - JavaScript execution in a sandboxed iframe.
 - Python execution through Pyodide/WebAssembly, loaded only when Python is run.
@@ -38,7 +42,7 @@ The workflow in `.github/workflows/deploy-pages.yml` publishes the repository on
 
 JavaScript runs inside an isolated iframe and Python runs locally through Pyodide. C, C++, Java, Go, Rust, Ruby and shell files use the endpoint configured in the **Runtime** panel. The terminal sends the text from the `stdin` box before the process starts and displays stdout, stderr, compiler output, exit code and duration. Remote runs can be stopped through `AbortController` when the endpoint supports request cancellation.
 
-The default endpoint is the public Piston-compatible service at `https://emkc.org/api/v2/piston/execute`; it may be unavailable, rate-limited, or blocked by a browser policy. Replace it with an executor you control when using the project seriously. Python code that is already running in WebAssembly cannot always be interrupted immediately; the UI suppresses stale output and reports the stop request.
+The default endpoint is the public Piston-compatible service at `https://emkc.org/api/v2/piston/execute`; it may be unavailable, rate-limited, or blocked by a browser policy. Replace it with an executor you control when using the project seriously. Remote responses are validated, compiler/runtime diagnostics are shown, and request cancellation uses `AbortController`. Python code that is already running in WebAssembly cannot always be interrupted immediately; the UI suppresses stale output and reports the stop request.
 
 Never send secrets or untrusted private source code to a remote execution endpoint.
 

@@ -17,6 +17,8 @@ const DB_NAME = "browser-ide-store";
 const DB_VERSION = 1;
 const DEFAULT_RUNTIME_ENDPOINT = "https://emkc.org/api/v2/piston/execute";
 const PYODIDE_VERSION = "0.26.2";
+const MAX_IMPORTED_FILES = 2000;
+const MAX_IMPORTED_TEXT = 25 * 1024 * 1024;
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -122,7 +124,20 @@ function setProjectBaseline() {
 }
 
 function normalizePath(path) {
-  return String(path || "").replaceAll("\\", "/").replace(/^\.\//, "").replace(/^\/+/, "").replace(/\/+/g, "/").replace(/\/$/, "");
+  const parts = String(path || "").replaceAll("\\", "/").split("/");
+  const normalized = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") { if (normalized.length) normalized.pop(); else return ""; continue; }
+    normalized.push(part);
+  }
+  return normalized.join("/");
+}
+
+function normalizeArchivePath(path) {
+  const parts = String(path || "").replaceAll("\\", "/").split("/");
+  if (parts.some((part) => part === "..")) return "";
+  return normalizePath(path);
 }
 
 function fileName(path) { return path.split("/").pop() || path; }
@@ -244,7 +259,7 @@ async function switchProject(id) {
   const target = (await listProjects()).find((project) => project.id === id);
   if (!target || target.id === state.project?.id) return;
   syncEditorToFile();
-  await saveWorkspace(true);
+  if (!await saveWorkspace(true)) return;
   state.project = clone(target);
   setProjectBaseline();
   localStorage.setItem("browser-ide-last-project", state.project.id);
@@ -317,13 +332,20 @@ function scheduleSave() {
 }
 
 async function saveWorkspace(silent = false) {
-  syncEditorToFile();
-  state.project.updatedAt = Date.now();
-  await putProject(state.project);
-  setDirty(false);
-  renderSourceChanges();
-  if (!silent) setStatus("Saved to this browser", "success");
-  else setStatus("Saved locally");
+  try {
+    syncEditorToFile();
+    state.project.updatedAt = Date.now();
+    await putProject(state.project);
+    setDirty(false);
+    renderSourceChanges();
+    if (!silent) setStatus("Saved to this browser", "success");
+    else setStatus("Saved locally");
+    return true;
+  } catch (error) {
+    setStatus("Could not save workspace", "error");
+    appendConsole(`Could not save workspace: ${error.message || error}`, "error");
+    return false;
+  }
 }
 
 function syncEditorToFile() {
@@ -930,15 +952,20 @@ async function runRemote(entry, run) {
   if (!target) throw new Error(`No runtime is configured for ${fileLanguage(entry.path)} yet.`);
   appendConsole(`Sending ${fileName(entry.path)} to the configured executor…`, "info");
   const response = await fetch(state.settings.runtimeEndpoint, { method: "POST", headers: { "Content-Type": "application/json" }, signal: run.controller.signal, body: JSON.stringify({ language: target.language, version: target.version, files: [{ name: fileName(entry.path), content: entry.content }], stdin: getStdin() }) });
-  if (!response.ok) throw new Error(`Executor returned HTTP ${response.status}. Check the Runtime endpoint.`);
-  const data = await response.json();
+  const raw = await response.text();
+  if (!response.ok) throw new Error(`Executor returned HTTP ${response.status}. ${raw.slice(0, 180) || "Check the Runtime endpoint."}`);
+  let data;
+  try { data = JSON.parse(raw); } catch { throw new Error("Executor returned an invalid JSON response."); }
   const compile = data.compile || {};
   const result = data.run || data;
   if (compile.stdout) appendConsole(compile.stdout, "output");
   if (compile.stderr) appendConsole(compile.stderr, "error");
+  if (compile.message) appendConsole(compile.message, "error");
   if (result.stdout) appendConsole(result.stdout, "output");
   if (result.stderr) appendConsole(result.stderr, "error");
-  return typeof result.code === "number" ? result.code : 0;
+  if (result.message) appendConsole(result.message, "error");
+  const code = Number(result.code);
+  return Number.isFinite(code) ? code : result.signal ? 1 : compile.code ? Number(compile.code) || 1 : 0;
 }
 
 function refreshPreview() { showPreview(buildPreviewDocument()); appendConsole("Preview refreshed.", "info"); }
@@ -951,28 +978,98 @@ function formatActiveFile() {
   state.editorView.dispatch({ changes: { from: 0, to: state.editorView.state.doc.length, insert: content } }); appendConsole("Active file formatted.", "success");
 }
 
-function downloadBlob(blob, name) { const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
+function downloadBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 async function exportProject() {
   syncEditorToFile();
   if (!window.JSZip) { appendConsole("ZIP export is still loading. Try again in a moment.", "error"); return; }
-  const zip = new window.JSZip(); state.project.entries.filter(isFile).forEach((entry) => zip.file(entry.path, entry.content));
+  const zip = new window.JSZip();
+  state.project.entries.filter((entry) => entry.kind === "folder").forEach((entry) => zip.folder(entry.path));
+  state.project.entries.filter(isFile).forEach((entry) => zip.file(entry.path, entry.content));
   const blob = await zip.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 } });
   downloadBlob(blob, `${state.project.name.replace(/[^a-z0-9-_]+/gi, "-").toLowerCase() || "browser-project"}.zip`); appendConsole("Project exported as ZIP.", "success"); setStatus("Exported project", "success");
 }
 
 async function importZip(file) {
   if (!window.JSZip) { appendConsole("ZIP support is still loading. Try again in a moment.", "error"); return; }
-  const zip = await window.JSZip.loadAsync(file); const entries = [];
-  for (const [path, item] of Object.entries(zip.files)) { const clean = normalizePath(path); if (!clean) continue; if (item.dir) entries.push({ path: clean.replace(/\/$/, ""), kind: "folder" }); else entries.push({ path: clean, kind: "file", content: await item.async("string") }); }
-  const name = file.name.replace(/\.zip$/i, "") || "imported-project"; state.project = createProject(name, entries); setProjectBaseline(); state.currentPath = firstFile()?.path || null; state.openFiles = state.currentPath ? [state.currentPath] : []; await putProject(state.project); renderAll(); if (state.currentPath) openFile(state.currentPath); appendConsole(`Imported ${file.name}.`, "success");
+  try {
+    const zip = await window.JSZip.loadAsync(file);
+    const entries = [];
+    const seen = new Set();
+    let totalText = 0;
+    for (const [path, item] of Object.entries(zip.files)) {
+      if (entries.length >= MAX_IMPORTED_FILES) throw new Error(`ZIP contains more than ${MAX_IMPORTED_FILES} entries.`);
+      const clean = normalizeArchivePath(path).replace(/\/$/, "");
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      if (item.dir) entries.push({ path: clean, kind: "folder" });
+      else {
+        const content = await item.async("string");
+        totalText += content.length;
+        if (totalText > MAX_IMPORTED_TEXT) throw new Error("ZIP text content is larger than 25 MB.");
+        entries.push({ path: clean, kind: "file", content });
+      }
+    }
+    const name = file.name.replace(/\.zip$/i, "") || "imported-project";
+    state.project = createProject(name, entries);
+    setProjectBaseline();
+    state.currentPath = firstFile()?.path || null;
+    state.openFiles = state.currentPath ? [state.currentPath] : [];
+    await putProject(state.project);
+    renderAll();
+    if (state.currentPath) openFile(state.currentPath);
+    appendConsole(`Imported ${file.name}.`, "success");
+  } catch (error) {
+    appendConsole(`Could not import ZIP: ${error.message || error}`, "error");
+  }
+  $("#zip-input").value = "";
 }
 
 async function importDirectoryFiles(fileList) {
-  const files = [...fileList]; if (!files.length) return;
-  const root = files[0].webkitRelativePath?.split("/")[0] || "imported-project"; const entries = [];
-  for (const file of files) { const path = normalizePath(file.webkitRelativePath || file.name).split("/").slice(1).join("/") || file.name; if (!path) continue; entries.push({ path, kind: "file", content: await file.text() }); const parts = path.split("/"); for (let i = 1; i < parts.length; i++) { const folder = parts.slice(0, i).join("/"); if (!entries.some((entry) => entry.path === folder)) entries.push({ path: folder, kind: "folder" }); } }
-  state.project = createProject(root, entries); setProjectBaseline(); state.currentPath = firstFile()?.path || null; state.openFiles = state.currentPath ? [state.currentPath] : []; await putProject(state.project); renderAll(); if (state.currentPath) openFile(state.currentPath); appendConsole(`Opened ${root}.`, "success");
+  const files = [...fileList];
+  if (!files.length) return;
+  try {
+    if (files.length > MAX_IMPORTED_FILES) throw new Error(`Folder contains more than ${MAX_IMPORTED_FILES} files.`);
+    const root = files[0].webkitRelativePath?.split("/")[0] || "imported-project";
+    const entries = [];
+    const seen = new Set();
+    let totalText = 0;
+    for (const file of files) {
+      const relative = file.webkitRelativePath || file.name;
+      const parts = normalizePath(relative).split("/");
+      const path = parts.slice(1).join("/") || parts[0];
+      if (!path || seen.has(path)) continue;
+      seen.add(path);
+      totalText += file.size || 0;
+      if (totalText > MAX_IMPORTED_TEXT) throw new Error("Folder text content is larger than 25 MB.");
+      entries.push({ path, kind: "file", content: await file.text() });
+      for (let i = 1; i < parts.length; i++) {
+        const folder = parts.slice(1, i).join("/");
+        if (folder && !entries.some((entry) => entry.path === folder)) entries.push({ path: folder, kind: "folder" });
+      }
+    }
+    state.project = createProject(root, entries);
+    setProjectBaseline();
+    state.currentPath = firstFile()?.path || null;
+    state.openFiles = state.currentPath ? [state.currentPath] : [];
+    await putProject(state.project);
+    renderAll();
+    if (state.currentPath) openFile(state.currentPath);
+    appendConsole(`Opened ${root}.`, "success");
+  } catch (error) {
+    appendConsole(`Could not open folder: ${error.message || error}`, "error");
+  }
+  $("#directory-input").value = "";
 }
 
 async function openProject() {
@@ -987,7 +1084,7 @@ async function openProject() {
 }
 
 async function saveProjectToDisk() {
-  syncEditorToFile(); await saveWorkspace();
+  if (!await saveWorkspace()) return;
   if (!window.showDirectoryPicker) { appendConsole("Local save is complete. Use Export to download a ZIP for your filesystem.", "info"); return; }
   try {
     const directory = await window.showDirectoryPicker({ mode: "readwrite" });
@@ -998,7 +1095,7 @@ async function saveProjectToDisk() {
 
 async function newProject() {
   const name = prompt("Project name", "untitled-project"); if (!name) return;
-  await saveWorkspace(true);
+  if (!await saveWorkspace(true)) return;
   state.project = createProject(name, [{ path: "README.md", kind: "file", content: `# ${name}\n\nA new Browser IDE project.\n` }, { path: "src", kind: "folder" }, { path: "src/main.js", kind: "file", content: 'console.log("Hello from your new project!");\n' }]);
   setProjectBaseline(); state.currentPath = "src/main.js"; state.openFiles = [state.currentPath]; state.expandedPaths = new Set(["src"]); await putProject(state.project); renderAll(); openFile(state.currentPath); clearConsole(); closeModal(); appendConsole(`Created ${name}.`, "success");
 }

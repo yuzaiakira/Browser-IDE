@@ -1,4 +1,4 @@
-const VERSION = "browser-ide-v0.3.0";
+const VERSION = "browser-ide-v0.4.0";
 const APP_CACHE = `${VERSION}-app`;
 const EXTERNAL_CACHE = `${VERSION}-external`;
 const APP_SHELL = ["./", "./index.html", "./styles.css", "./src/main.js", "./manifest.webmanifest", "./icon.svg"];
