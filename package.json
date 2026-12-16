@@ -3,7 +3,39 @@
   "version": "1.0.0",
   "private": true,
   "description": "A local-first multi-language browser IDE for GitHub Pages.",
+  "type": "module",
   "scripts": {
-    "test": "node tests/smoke.mjs"
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build && node scripts/generate-precache-manifest.mjs && node scripts/measure-build.mjs && node scripts/clean-build-metadata.mjs",
+    "preview": "vite preview --host 127.0.0.1",
+    "measure:build": "npm run build",
+    "test": "node --test tests/*.test.mjs && node tests/smoke.mjs",
+    "test:e2e": "npm run build && node scripts/browser-qualification.mjs",
+    "test:e2e:firefox": "npm run build && node scripts/firefox-qualification.mjs"
+  },
+  "dependencies": {
+    "@codemirror/commands": "6.8.1",
+    "@codemirror/lang-cpp": "6.0.2",
+    "@codemirror/lang-css": "6.3.1",
+    "@codemirror/lang-go": "6.0.1",
+    "@codemirror/lang-html": "6.4.9",
+    "@codemirror/lang-java": "6.0.1",
+    "@codemirror/lang-javascript": "6.2.2",
+    "@codemirror/lang-json": "6.0.1",
+    "@codemirror/lang-markdown": "6.3.3",
+    "@codemirror/lang-python": "6.1.6",
+    "@codemirror/lang-rust": "6.0.2",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/search": "6.7.3",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.3",
+    "@isomorphic-git/lightning-fs": "4.10.3",
+    "buffer": "6.0.3",
+    "isomorphic-git": "1.45.12",
+    "jszip": "3.10.1",
+    "typescript": "5.7.2"
+  },
+  "devDependencies": {
+    "vite": "8.4.2"
   }
 }

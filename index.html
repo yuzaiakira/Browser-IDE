@@ -10,11 +10,8 @@
     />
     <title>Browser IDE</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%236f8cff'/%3E%3Cpath d='m18 24 10 8-10 8M34 42h12' stroke='white' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <link rel="manifest" href="manifest.webmanifest" />
-    <link rel="stylesheet" href="styles.css?v=0.5.0" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
     <div class="app-shell">
@@ -56,6 +53,7 @@
           <button class="activity-button active" data-panel="explorer" title="Explorer" aria-label="Explorer">▱</button>
           <button class="activity-button" data-panel="search" title="Search in workspace" aria-label="Search in workspace">⌕</button>
           <button class="activity-button" data-panel="source" title="Workspace changes" aria-label="Workspace changes">⑂</button>
+          <button class="activity-button" data-action="toggle-preview-panel" title="Preview and runtime" aria-label="Preview and runtime">▣</button>
           <span class="activity-spacer"></span>
           <button class="activity-button" data-action="help" title="Keyboard shortcuts" aria-label="Help">?</button>
         </aside>
@@ -81,6 +79,7 @@
           <div class="tree-scroll">
             <div id="file-tree" class="file-tree" role="tree" aria-label="Project files"></div>
           </div>
+          <div id="file-context-menu" class="file-context-menu" role="menu" aria-label="File actions" hidden></div>
           <div class="sidebar-tip">
             <span class="tip-icon">⌁</span>
             <p>Files are saved in this browser automatically. Export a ZIP when you want a portable copy.</p>
@@ -108,6 +107,23 @@
             </div>
             <div class="source-summary"><span class="eyebrow">Session view</span><p>Compare this session with the last clean snapshot. Browser saves remain automatic.</p><button class="outline-button full" data-action="mark-clean">Mark all clean</button></div>
             <div id="source-list" class="source-list"></div>
+            <section class="git-panel" aria-label="Local Git repository">
+              <div class="git-heading"><strong>Local Git</strong><button class="link-button" data-action="git-refresh">Refresh</button></div>
+              <p class="git-description">Repository data stays in this browser. Remote synchronization is not configured.</p>
+              <button id="git-init" class="outline-button full" data-action="git-init">Initialize repository</button>
+              <div id="git-controls" hidden>
+                <div id="git-branch-label" class="git-branch-label"></div>
+                <div class="git-branch-controls"><select id="git-branch-select" aria-label="Git branch"></select><button class="outline-button" data-action="git-checkout">Switch</button><button class="outline-button" data-action="git-new-branch">New</button></div>
+                <label class="git-input"><span>Commit message</span><input id="git-commit-message" type="text" placeholder="Describe this change" /></label>
+                <div class="git-author"><label><span>Author name</span><input id="git-author-name" type="text" autocomplete="name" /></label><label><span>Email</span><input id="git-author-email" type="email" autocomplete="email" /></label></div>
+                <button class="outline-button full" data-action="git-commit">Commit staged changes</button>
+                <div id="git-status" class="git-status-list"></div>
+                <div class="git-heading git-history-heading"><strong>Recent commits</strong></div>
+                <ol id="git-history" class="git-history"></ol>
+                <pre id="git-diff" class="git-diff" hidden></pre>
+              </div>
+              <div id="git-output" class="git-output" role="status" aria-live="polite"></div>
+            </section>
           </div>
         </section>
 
@@ -218,7 +234,7 @@
       </main>
 
       <footer class="statusbar">
-        <div class="status-left"><span class="status-branch">⑂ main</span><span id="status-message">Ready</span></div>
+        <div class="status-left"><span class="status-branch">⑂ main</span><span id="status-message">Ready</span><button id="conflict-save-copy" class="conflict-save-copy" data-action="save-conflict-copy" hidden>Save my edits as a copy</button></div>
         <div class="status-right"><span id="cursor-position">Ln 1, Col 1</span><span id="file-encoding">UTF-8</span><span id="current-language">Plain Text</span><span>Local</span></div>
       </footer>
     </div>
@@ -255,7 +271,6 @@
 
     <input id="directory-input" type="file" webkitdirectory directory multiple hidden />
     <input id="zip-input" type="file" accept=".zip,application/zip" hidden />
-    <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js" defer></script>
-    <script type="module" src="src/main.js?v=0.5.0"></script>
+    <script type="module" src="./src/main.js"></script>
   </body>
 </html>

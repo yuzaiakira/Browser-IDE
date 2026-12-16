@@ -1,55 +1,99 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { access } from "node:fs/promises";
+import { readFile, access } from "node:fs/promises";
 
 const index = await readFile("index.html", "utf8");
 const app = await readFile("src/main.js", "utf8");
 const css = await readFile("styles.css", "utf8");
 const readme = await readFile("README.md", "utf8");
-const serviceWorker = await readFile("sw.js", "utf8");
-const manifest = await readFile("manifest.webmanifest", "utf8");
+const serviceWorker = await readFile("public/sw.js", "utf8");
+const manifest = await readFile("public/manifest.webmanifest", "utf8");
+const packageJson = JSON.parse(await readFile("package.json", "utf8"));
+const workflow = await readFile(".github/workflows/deploy-pages.yml", "utf8");
+const preview = await readFile("src/preview/preview-builder.js", "utf8");
+const importer = await readFile("src/workspace/project-import.js", "utf8");
+const exporter = await readFile("src/workspace/project-export.js", "utf8");
+const codeEditor = await readFile("src/editor/code-editor.js", "utf8");
+const fileTree = await readFile("src/ui/file-tree.js", "utf8");
+const runtimeSettings = await readFile("src/settings/runtime-settings.js", "utf8");
+const terminal = await readFile("src/terminal/console-view.js", "utf8");
+const runController = await readFile("src/runtime/run-controller.js", "utf8");
 
 assert.match(index, /id="file-tree"/);
+assert.match(index, /id="file-context-menu"/);
 assert.match(index, /id="preview-frame"/);
 assert.match(index, /id="stdin-input"/);
 assert.match(index, /id="runtime-language"/);
-assert.match(index, /rel="manifest"/);
-assert.match(index, /id="projects-modal"/);
-assert.match(index, /id="project-list"/);
-assert.match(index, /id="search-view"/);
-assert.match(index, /id="search-query"/);
-assert.match(index, /id="source-view"/);
-assert.match(index, /id="command-palette"/);
-assert.match(index, /src="src\/main\.js\?v=/);
-assert.match(index, /styles\.css\?v=0\.5\.0/);
-assert.match(index, /src="src\/main\.js\?v=0\.5\.0"/);
+assert.match(index, /href="\.\/manifest\.webmanifest"/);
+assert.match(index, /src="\.\/src\/main\.js"/);
+assert.doesNotMatch(index, /cdn\.jsdelivr\.net\/npm\/jszip/);
 assert.match(index, /JavaScript · TypeScript/);
-assert.match(app, /indexedDB/);
-assert.match(app, /runPython/);
-assert.match(app, /AbortController/);
+assert.match(app, /new VirtualFileSystem/);
+assert.match(app, /createCodeEditor/);
+assert.match(app, /renderFileTree/);
+assert.match(app, /persistRuntimeSettings/);
+assert.match(app, /ConsoleView/);
+assert.match(app, /createProjectStore/);
+assert.match(app, /function pasteEntry/);
+assert.match(app, /function duplicateEntry/);
+assert.match(app, /function moveEntry/);
+assert.match(app, /RuntimeRunController/);
+assert.match(runController, /new AbortController/);
 assert.match(app, /stopActiveRun/);
-assert.match(app, /stdin/);
-assert.match(app, /exportProject/);
+assert.match(app, /function exportProject/);
 assert.match(app, /showDirectoryPicker/);
 assert.match(app, /renderProjectList/);
 assert.match(app, /replaceSearchMatches/);
 assert.match(app, /renderSourceChanges/);
 assert.match(app, /openCommandPalette/);
 assert.match(app, /setSidebarView/);
-assert.match(app, /normalizeArchivePath/);
-assert.match(app, /MAX_IMPORTED_FILES/);
-assert.match(app, /Number\.isFinite\(code\)/);
+assert.match(app, /entriesFromZipFile/);
 assert.match(app, /transpileTypeScript/);
-assert.match(app, /inlineWorkspaceAssets/);
+assert.match(preview, /inlineWorkspaceAssets/);
+assert.match(importer, /MAX_IMPORTED_ARCHIVE/);
+assert.match(exporter, /confirmDelete/);
+assert.match(codeEditor, /EditorView/);
+assert.match(fileTree, /role", "treeitem"/);
+assert.match(runtimeSettings, /loadRuntimeSettings/);
+assert.match(terminal, /class ConsoleView/);
 assert.match(app, /serviceWorker/);
-assert.match(css, /\.workspace/);
 assert.doesNotMatch(index, /Search \(coming soon\)/);
 assert.match(readme, /GitHub Pages/);
-assert.match(readme, /Multi-project manager/);
+assert.match(readme, /multi-project manager/i);
 assert.match(serviceWorker, /APP_CACHE/);
-assert.match(serviceWorker, /browser-ide-v0\.5\.0/);
+assert.match(serviceWorker, /precache-manifest\.json/);
+assert.match(serviceWorker, /RUNTIME_CACHE/);
 assert.match(manifest, /"display": "standalone"/);
+assert.equal(packageJson.type, "module");
+assert.equal(packageJson.scripts.build.includes("vite build"), true);
+assert.equal(packageJson.dependencies.jszip, "3.10.1");
+assert.equal(packageJson.devDependencies.vite, "8.4.2");
+assert.match(workflow, /npm ci/);
+assert.match(workflow, /npm run build/);
+assert.match(workflow, /path: dist/);
+assert.match(workflow, /workflow_dispatch/);
+assert.doesNotMatch(workflow, /^\s*(?:push|pull_request|schedule):/m);
 
-await access(".github/workflows/deploy-pages.yml");
-await access("icon.svg");
+for (const path of [
+  "src/core/state.js",
+  "src/shared/paths.js",
+  "src/storage/project-store.js",
+  "src/editor/code-editor.js",
+  "src/ui/file-tree.js",
+  "src/settings/runtime-settings.js",
+  "src/terminal/console-view.js",
+  "src/runtime/run-controller.js",
+  "src/ui/dialog-manager.js",
+  "src/workspace/project-templates.js",
+  "src/workspace/browser-dependencies.js",
+  "src/workspace/local-git.js",
+  "src/workspace/virtual-file-system.js",
+  "src/workspace/project-export.js",
+  "vite.config.js",
+  "package-lock.json",
+  "public/sw.js",
+  "public/icon.svg",
+  "public/manifest.webmanifest",
+  ".github/workflows/deploy-pages.yml"
+]) await access(path);
+
 console.log("Browser IDE smoke checks passed.");
