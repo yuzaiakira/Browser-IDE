@@ -15,6 +15,7 @@ The project builds as a static Vite site under `/Browser-IDE/`, with no required
 - Replaced the browser path for HTML resource rewriting with `DOMParser` handling for stylesheet links, local scripts, images, SVG and objects. The Node test path remains a limited regex fallback because Node has no DOMParser.
 - Made service-worker update caches safer. A new app worker uses a versioned shell cache, stable runtime/dependency caches, migrates older versioned runtime/dependency entries, and only removes stale app-owned caches after migration. A failed install does not replace the previous shell.
 - Expanded real Chromium qualification to update the worker, verify runtime-cache preservation, cut the local origin connection, reload the app and successfully run Python from the cached Pyodide runtime.
+- Fixed a debugger crash triggered by js-interpreter’s cyclic AST variable cache. The AST traversal now visits syntax nodes only with cycle protection; Chromium verifies stepping into and out of a real function and pausing a running infinite loop before stopping it.
 - Extended framework browser qualification: the React workspace adds `dayjs@1.11.13` to its manifest, imports it through the esm.sh resolver, checks its result and responds to a click. React and Vue both render and update in the isolated preview.
 - Kept `src/main.js` as the composition point but moved runtime orchestration and editor settings behavior into tested modules. The file remains about 2,225 lines; application/project/editor/Git/preview/terminal orchestration still needs more separation.
 
@@ -28,7 +29,7 @@ Earlier implementation carried forward into this delivery includes: IndexedDB re
 | `npm test` | Pass; 109 unit/integration tests and smoke checks. |
 | `npm run lint` | Pass. |
 | `npm run build` | Pass; Vite retains expected large-chunk and externalized Node-builtin warnings. |
-| `node scripts/browser-qualification.mjs` | Pass in Chromium at `/Browser-IDE/`; covers six viewports, editor settings persistence, picker adapter, JavaScript stdin/stop, Python cancellation/rerun/multi-file import/offline reuse, local executor consent fixture, search, local Git, two live tabs, forced-renderer recovery, service-worker update/cache migration and offline startup. No application browser errors. |
+| `node scripts/browser-qualification.mjs` | Pass in Chromium at `/Browser-IDE/`; covers six viewports, editor settings persistence, picker adapter, JavaScript stdin/stop, Python cancellation/rerun/multi-file import/offline reuse, local executor consent fixture, search, local Git, two live tabs, forced-renderer recovery, debugger breakpoints/variables/step-over/step-into/step-out/pause/resume/exception/stop, service-worker update/cache migration and offline startup. No application browser errors. |
 | `node scripts/framework-preview-smoke.mjs` | Pass in Chromium; syntax diagnostics/gutter navigation, shell commands, package UI, React+dayjs build and interaction, Vue build and interaction. |
 | `node scripts/debugger-smoke.mjs` | Pass in Chromium; breakpoint, real variable values, stepping and resume. The full Chromium run also checks exception reporting and termination. |
 | `node scripts/firefox-qualification.mjs` | Pass; startup, JavaScript template creation, local Git initialization and all six viewports. |
@@ -63,4 +64,4 @@ The deferred increase is primarily the local esbuild-WASM bundle (13,978,850 B r
 
 ## GitHub Pages and delivery
 
-`.github/workflows/deploy-pages.yml` was inspected and remains `workflow_dispatch` only; it builds and publishes `dist/` when manually chosen. It was not run and no deployment occurred. The local commit and `origin/main` synchronization are recorded in the delivery history after final review.
+`.github/workflows/deploy-pages.yml` was inspected and remains `workflow_dispatch` only; it builds and publishes `dist/` when manually chosen. It was not run and no deployment occurred. Implementation commit `d52dd52` and this final evidence record are synchronized to `origin/main`; the final remote SHA is included in the delivery handoff.
