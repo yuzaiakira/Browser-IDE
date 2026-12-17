@@ -59,7 +59,9 @@ try {
     viewportResults.push(`${width}x${height}`);
   }
   await bidi("browsingContext.setViewport", { context, viewport: { width: 1440, height: 900 }, devicePixelRatio: 1 });
-  await evaluate(context, "window.prompt=(message)=>message.includes('starter template')?'vanilla':'Firefox Qualification'; document.querySelector('[data-action=\"new-project\"]')?.click()");
+  await evaluate(context, "document.querySelector('[data-action=\"new-project\"]')?.click()");
+  await waitFor(() => evaluate(context, "!document.querySelector('#new-project-modal').hidden"), Boolean, 5000);
+  await evaluate(context, "document.querySelector('#new-project-name').value='Firefox Qualification'; const template=document.querySelector('#project-template'); template.value='javascript'; template.dispatchEvent(new Event('change',{bubbles:true})); document.querySelector('[data-action=\"create-project-template\"]').click()");
   await waitFor(() => evaluate(context, "document.querySelector('#project-name')?.textContent"), (value) => value === "Firefox Qualification", 5000);
   await evaluate(context, "document.querySelector('[data-panel=\"source\"]')?.click()");
   await waitFor(() => evaluate(context, "!document.querySelector('#git-init').hidden"), Boolean, 10000);

@@ -23,15 +23,7 @@ const shellKeys = closure([entryKey]);
 const editorKey = Object.keys(manifest).find((key) => key.includes("src/editor/code-editor.js") || key.includes("src/editor/code-editor"));
 const editorKeys = closure(editorKey ? [editorKey] : []);
 const editorReadyKeys = new Set([...shellKeys, ...editorKeys]);
-const optionalKeys = new Set(Object.keys(manifest).filter((key) => !editorReadyKeys.has(key) && manifest[key].file));
-
-async function measure(keys) {
-  const assetPaths = new Set();
-  for (const key of keys) {
-    const record = manifest[key];
-    if (record?.file) assetPaths.add(record.file);
-    for (const css of record?.css || []) assetPaths.add(css);
-  }
+async function measurePaths(assetPaths) {
   const assets = await Promise.all([...assetPaths].map(async (file) => {
     const contents = await readFile(join(rootPath, file));
     return { path: file, bytes: contents.byteLength, gzipBytes: gzipSync(contents).byteLength };
@@ -43,8 +35,18 @@ async function measure(keys) {
   };
 }
 
-const [shellGraph, editorGraph, optional] = await Promise.all([
-  measure(shellKeys), measure(editorReadyKeys), measure(optionalKeys)
+async function measure(keys) {
+  const assetPaths = new Set();
+  for (const key of keys) {
+    const record = manifest[key];
+    if (record?.file) assetPaths.add(record.file);
+    for (const css of record?.css || []) assetPaths.add(css);
+  }
+  return measurePaths(assetPaths);
+}
+
+const [shellGraph, editorGraph] = await Promise.all([
+  measure(shellKeys), measure(editorReadyKeys)
 ]);
 const htmlBytes = Buffer.byteLength(html);
 const htmlGzipBytes = gzipSync(Buffer.from(html)).byteLength;
@@ -59,6 +61,8 @@ const editorReady = {
   totalGzipBytes: htmlGzipBytes + editorGraph.totalGzipBytes
 };
 const serviceWorkerManifest = JSON.parse(await readFile(join(rootPath, "precache-manifest.json"), "utf8"));
+const deferredPaths = serviceWorkerManifest.runtime.map((path) => path.replace(/^\.\//, ""));
+const deferred = await measurePaths(new Set(deferredPaths));
 const editorOnlyKeys = new Set([...editorKeys].filter((key) => !shellKeys.has(key)));
 const editorChunkBytes = editorOnlyKeys.size ? (await measure(editorOnlyKeys)).totalBytes : 0;
 console.log(JSON.stringify({
@@ -66,13 +70,15 @@ console.log(JSON.stringify({
   firstEditorReadyTransfer: editorReady,
   dynamicEditorChunkBytesForInitialEditor: editorChunkBytes,
   deferredAssets: {
-    count: optional.assets.length,
-    totalBytes: optional.totalBytes,
-    totalGzipBytes: optional.totalGzipBytes,
-    largest: optional.assets.slice(0, 5)
+    count: deferred.assets.length,
+    totalBytes: deferred.totalBytes,
+    totalGzipBytes: deferred.totalGzipBytes,
+    largest: deferred.assets.slice(0, 5)
   },
   offlineShell: {
     startupFilesPrecached: serviceWorkerManifest.precache.length,
-    deferredFilesCachedAfterFirstRequest: serviceWorkerManifest.runtime.length
+    deferredFilesCachedAfterFirstRequest: serviceWorkerManifest.runtime.length,
+    deferredRuntimeBytes: deferred.totalBytes,
+    deferredRuntimeGzipBytes: deferred.totalGzipBytes
   }
 }, null, 2));

@@ -1,73 +1,66 @@
 # Browser IDE Progress
 
-Updated 2026-12-16. This is the continuation/final qualification record for the existing implementation. It does not claim that every one of the original 22 tasks is complete.
+Updated 2026-12-17. This continuation starts at the accepted local delivery `f8d980ca723519630f2f3b8e21ca3f8304906567` and preserves its working tree. It implements several remaining product requirements and reruns the local qualification suite; it does not claim that every one of the original 22 tasks is complete.
 
-## Current outcome
+## Current status
 
-The project has a reproducible static build, a validated browser-local virtual filesystem, binary-safe project storage/import/export, local Git, browser and remote runtimes, and a growing regression suite. Production output is locally qualified under `/Browser-IDE/` in Chromium, Firefox, and WebKitGTK at the six requested viewport sizes. No remote CI, Pages workflow, deployment, live remote executor, or native OS folder chooser was used.
+The acceptance matrix records **2 COMPLETE, 20 PARTIALLY IMPLEMENTED, 0 NOT IMPLEMENTED, 0 BLOCKED**. Tasks 02 and 22 remain complete. The debugger moved from not implemented to a working, tested ECMAScript 5 subset; it remains partial because modern syntax and source-mapped TypeScript debugging are not supported.
 
-Status count in [ACCEPTANCE_CRITERIA.md](ACCEPTANCE_CRITERIA.md): **2 COMPLETE, 19 PARTIALLY IMPLEMENTED, 1 NOT IMPLEMENTED, 0 BLOCKED**. The exact limitations appear in the matrix.
+The project builds as a static Vite site under `/Browser-IDE/`, with no required backend, account or paid service. The browser workspace remains local unless the user downloads/syncs a folder, a project page requests a permitted resource, or the user explicitly confirms remote execution.
 
-## Work completed or extended
+## Implemented and verified in this continuation
 
-- Recovered and preserved the existing Vite/modules implementation. Rewrote the audit, 22-task plan, progress record, acceptance matrix, and README to describe actual tested behavior and gaps.
-- Added `ProjectLifecycle` for startup selection, switching with save gating, rename with optimistic version checks, and project deletion/storage calls. Added tests for startup selection, save-canceled switching, switching persistence, monotonic rename timestamps, and conflict detection.
-- Extracted DOM event registration to `src/ui/app-events.js`; `src/main.js` now composes the event actions rather than owning the full event listener implementation. Added regression tests for delegated action/keyboard routing and dirty-workspace unload protection. `main.js` still owns substantial UI/editor/runtime orchestration.
-- Browser picker adapter integration now exercises cancel, permission denial, nested file import, empty folders, binary bytes, read/write modes, confirmed stale-file deletion, and synchronization using in-memory File System Access API handles.
-- That browser integration caught and fixed a data-loss bug: switching projects could sync the outgoing editor into a same-path binary file in the incoming project. The old editor is detached before activating the next project. The E2E check now confirms the exact binary bytes survive import and synchronization.
-- Folder sync snapshots overwritten/deleted files before mutation, enforces a rollback cap, aborts a failed writable, and restores files after partial write/delete errors. Unit tests cover those failure paths.
-- Local Git is a real Git implementation backed by isomorphic-git and LightningFS in browser storage. Unit tests exercise init, stage, diff, commit, log, branch switching, discard, binary data, and `.git` path safety. Chromium exercised browser-local init/stage/commit.
-- Remote execution is tested only with a controlled local HTTP server and fixture source. It covers multi-file payloads, compiler/run output, stderr, exit code, invalid payloads, rate limits, HTTP/network errors, cancellation, and timeout. Chromium verified cancel sends no request and confirm sends only fixture source to the local server. No project source was sent to an external provider.
+- Extracted editor preference form, validation, persistence and application into `src/settings/settings-controller.js`; added tests for global/workspace preferences and storage failures. Browser qualification confirms the selected theme, font size, wrapping and line-number settings survive reload and affect CodeMirror.
+- Added JavaScript program input to the isolated worker. The worker exposes the provided `stdin` string and line-based `readLine()`; browser qualification reads multiple lines and preserves a successful exit code.
+- Replaced the browser path for HTML resource rewriting with `DOMParser` handling for stylesheet links, local scripts, images, SVG and objects. The Node test path remains a limited regex fallback because Node has no DOMParser.
+- Made service-worker update caches safer. A new app worker uses a versioned shell cache, stable runtime/dependency caches, migrates older versioned runtime/dependency entries, and only removes stale app-owned caches after migration. A failed install does not replace the previous shell.
+- Expanded real Chromium qualification to update the worker, verify runtime-cache preservation, cut the local origin connection, reload the app and successfully run Python from the cached Pyodide runtime.
+- Extended framework browser qualification: the React workspace adds `dayjs@1.11.13` to its manifest, imports it through the esm.sh resolver, checks its result and responds to a click. React and Vue both render and update in the isolated preview.
+- Kept `src/main.js` as the composition point but moved runtime orchestration and editor settings behavior into tested modules. The file remains about 2,225 lines; application/project/editor/Git/preview/terminal orchestration still needs more separation.
 
-## Final local validation record
+Earlier implementation carried forward into this delivery includes: IndexedDB recovery journal and revision conflict handling; actual two-tab conflict and forced-renderer crash-recovery checks; a Python worker that can be terminated; browser bundling with esbuild-WASM; Vue SFC compilation; syntax markers/Problems navigation; Prettier; a virtual workspace shell; and the local interpreter-backed debugger.
 
-| Command or workflow | Result |
+## Local release checks
+
+| Check | Result |
 | --- | --- |
-| `npm ci --no-audit` | Pass; clean lockfile install completed. |
-| `npm test` | Pass; 64 unit/integration tests plus smoke checks. |
-| `npm audit` and `npm audit --omit=dev` | Pass; 0 total and production dependency vulnerabilities reported. |
-| `npm run build` | Pass on the final source; build shows the TypeScript large-chunk warning. |
-| `node scripts/browser-qualification.mjs` | Pass on final build. Chromium, `/Browser-IDE/`, six requested viewport sizes, picker adapter, runtime and remote-consent adapter flow, local Git, conflict copy, offline reload; no browser errors. |
-| `node scripts/firefox-qualification.mjs` | Pass on final build. Startup, six viewports, vanilla project, local Git init. Process exited 0 after headless teardown channel messages. |
-| `python3 scripts/webkit-qualification.py` | Pass on final build. WebKitGTK 2.54 startup/editor/tree and six viewport sizes, no browser errors. |
-| Native OS folder chooser | Not run. Adapter integration used in-memory File System Access handles; no host files were touched. |
-| Live remote execution provider | Not run by design. Only the local controlled test server was used. |
-| GitHub Actions / Pages deployment | Not run by instruction. |
+| `npm ci --no-audit` | Pass; lockfile install completed. |
+| `npm test` | Pass; 109 unit/integration tests and smoke checks. |
+| `npm run lint` | Pass. |
+| `npm run build` | Pass; Vite retains expected large-chunk and externalized Node-builtin warnings. |
+| `node scripts/browser-qualification.mjs` | Pass in Chromium at `/Browser-IDE/`; covers six viewports, editor settings persistence, picker adapter, JavaScript stdin/stop, Python cancellation/rerun/multi-file import/offline reuse, local executor consent fixture, search, local Git, two live tabs, forced-renderer recovery, service-worker update/cache migration and offline startup. No application browser errors. |
+| `node scripts/framework-preview-smoke.mjs` | Pass in Chromium; syntax diagnostics/gutter navigation, shell commands, package UI, React+dayjs build and interaction, Vue build and interaction. |
+| `node scripts/debugger-smoke.mjs` | Pass in Chromium; breakpoint, real variable values, stepping and resume. The full Chromium run also checks exception reporting and termination. |
+| `node scripts/firefox-qualification.mjs` | Pass; startup, JavaScript template creation, local Git initialization and all six viewports. |
+| `python3 scripts/webkit-qualification.py` | Pass on WebKitGTK 2.54 for startup/editor/tree and all six viewports. It does not establish Safari behavior. |
+| `npm audit` / `npm audit --omit=dev` | Pass; each reported zero known vulnerabilities. |
 
-`npm ci --no-audit`, `npm test` (64 tests plus smoke), `npm run build`, both npm audits, Chromium, Firefox, WebKitGTK, source syntax checks, module-cycle inspection, and `git diff --check` were run after the event-router extraction and CodeMirror deduplication. No lint or type-check script is configured.
+The native OS folder chooser was not manually driven. The browser integration uses an in-memory File System Access API fixture and does not touch host files. No live external executor was contacted and no project source was sent to an external execution provider. No GitHub Actions workflow, remote CI run or Pages deployment was used.
 
-## Bundle size and loading
+## Bundle measurements
 
-Latest measured production build after CodeMirror state/view deduplication:
-
-| Graph | Raw | Gzip |
+| Graph | Previous reported baseline | Current build |
 | --- | ---: | ---: |
-| Static startup shell (HTML + entry JS + CSS) | 131,032 B | 38,673 B |
-| First editor-ready graph (includes lazy CodeMirror chunk) | 454,592 B | 142,628 B |
-| Optional deferred assets | 4,395,834 B | 1,289,747 B |
-| TypeScript compiler, loaded on demand | 3,479,653 B | 972,409 B |
+| Static shell | 131,032 B / 38,673 gzip B | 199,817 B / 57,296 gzip B |
+| First editor-ready graph | 454,592 B / 142,628 gzip B | 592,784 B / 183,116 gzip B |
+| Deferred assets | 4,395,834 B / 1,289,747 gzip B | 35,380,682 B / 11,845,031 gzip B |
+| TypeScript compiler | 3,479,653 B / 972,409 gzip B | 3,479,682 B / 980,250 gzip B |
 
-The shell matches the event-router build (131,032 B / 38,673 B). Aligning direct CodeMirror state/view versions with their transitive versions reduced the measured editor-ready graph from 644,245 B / 202,026 B to 454,592 B / 142,628 B. TypeScript remains lazy; the Vite large-chunk warning is visible and was not disabled. The pre-Vite MVP had no production build, so its external dependency network graph is not a comparable baseline.
+The deferred increase is primarily the local esbuild-WASM bundle (13,978,850 B raw), Pyodide runtime/standard library, and additional lazy editor/build modules. The TypeScript compiler remains deferred. Startup and first editor graphs did grow; the new functionality has a measurable startup cost and this is not described as a size reduction. The Vite warning remains enabled.
 
-## Requirements still incomplete
+## Known gaps still on the acceptance matrix
 
-- `src/main.js` still owns project/UI/editor/runtime orchestration. Debugger, interactive shell/PTY, full npm package resolution, framework bundling, JSX/TSX, full language diagnostics/formatting, and broad editor preference settings are not implemented.
-- React/Vue templates and package import maps exist, but CDN-backed framework execution has not been independently verified. They need a network on first use and do not provide full npm compatibility.
-- Native File System Access operating-system chooser, real directory permission lifecycle, and write behavior still require manual testing against a temporary folder. The adapter fixture is not a substitute for that manual acceptance.
-- Safari on a real Apple device is not verified. WebKitGTK is a distinct engine/runtime test.
-- Remote provider availability, supported versions, and CORS are unverified. No source was sent externally.
-- Fresh PWA installation needs network; repeat offline shell reload passed in Chromium. Service-worker update behavior is not separately tested.
-- No real multi-tab automation was used; conflict E2E simulates a competing revision in IndexedDB.
+- `src/main.js` still owns substantial UI and project orchestration.
+- Native OS directory chooser, permission lifecycle and write path require manual acceptance; sync does not detect a host edit made after import before overwrite.
+- The localStorage fallback cannot atomically coordinate cross-tab saves like IndexedDB.
+- TypeScript semantic diagnostics and symbol navigation are absent.
+- Preview renders one HTML page at a time; it does not provide multi-page local navigation or a responsive device simulator.
+- Full npm/Node package semantics, external package availability/CORS, Git remote transport/authentication and live executor availability are not verified or implemented.
+- The debugger supports ECMAScript 5 only. Chromium now verifies function step-into/out and pause of a running loop, in addition to breakpoints, variables, step-over, resume, exceptions and stop. No TypeScript source mapping or Python debugger.
+- The shell is virtual and lacks a PTY/interactive input after process start.
+- No real screen-reader test, native mobile device test or Safari-on-Apple-device run.
+- Offline execution is proven for the cached Python runtime; first install, uncached runtimes and uncached external packages need network.
 
-## Workflow and repository release state
+## GitHub Pages and delivery
 
-- `.github/workflows/deploy-pages.yml` has `workflow_dispatch` only and publishes `dist/`; it was inspected but not run.
-- No deployment was performed.
-- The release is committed on `main` atop fetched `origin/main` at `23fb7ca`; no workflow or deployment was run.
-
-## Change log
-
-| Date | Update |
-| --- | --- |
-| 2026-12-14 | Existing implementation added static Vite/Pages output, local modules, VFS, storage/import boundaries, runtime fixes, and initial Chromium checks. |
-| 2026-12-16 | Continued with project lifecycle and event modules, local Git/runtime/picker qualification, 22-task reconciliation, binary switch data-loss fix, and Chromium/Firefox/WebKitGTK validation. |
+`.github/workflows/deploy-pages.yml` was inspected and remains `workflow_dispatch` only; it builds and publishes `dist/` when manually chosen. It was not run and no deployment occurred. The local commit and `origin/main` synchronization are recorded in the delivery history after final review.

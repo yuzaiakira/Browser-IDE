@@ -1,33 +1,142 @@
-export const PYODIDE_VERSION = "0.26.2";
-let pyodidePromise;
-let pythonExecutionQueue = Promise.resolve();
+const DEFAULT_TIMEOUT_MS = 30_000;
 
-export function loadPyodideRuntime(onLoading = () => {}) {
-  if (!pyodidePromise) {
-    onLoading();
-    pyodidePromise = import(`https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/pyodide.mjs`)
-      .then(({ loadPyodide }) => loadPyodide({ indexURL: `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/` }));
-    pyodidePromise.catch(() => { pyodidePromise = null; });
-  }
-  return pyodidePromise;
+function abortError(message = "Python execution stopped.") {
+  if (typeof DOMException === "function") return new DOMException(message, "AbortError");
+  const error = new Error(message);
+  error.name = "AbortError";
+  return error;
 }
 
-export async function runPythonLocally(code, { getStdin, isActive, onOutput, onLoading, loadRuntime = loadPyodideRuntime }) {
-  const pyodide = await loadRuntime(onLoading);
-  const previous = pythonExecutionQueue;
-  let release;
-  pythonExecutionQueue = new Promise((resolve) => { release = resolve; });
-  await previous.catch(() => {});
-  try {
-    if (!isActive()) return;
-    const inputLines = getStdin().split("\n");
-    let inputIndex = 0;
-    pyodide.setStdin({ stdin: () => inputLines[inputIndex++] ?? "" });
-    pyodide.setStdout({ batched: (text) => isActive() && onOutput(text, "output") });
-    pyodide.setStderr({ batched: (text) => isActive() && onOutput(text, "error") });
-    const result = await pyodide.runPythonAsync(code);
-    if (isActive() && result !== undefined && result !== null) onOutput(String(result), "output");
-  } finally {
-    release();
+export class PythonWorkerRuntime {
+  #worker = null;
+  #active = null;
+  #sequence = 0;
+
+  constructor({
+    createWorker = () => new Worker(new URL("./python.worker.js", import.meta.url), { type: "module" }),
+    timeoutMs = DEFAULT_TIMEOUT_MS
+  } = {}) {
+    this.createWorker = createWorker;
+    this.timeoutMs = timeoutMs;
+  }
+
+  get active() { return Boolean(this.#active); }
+
+  #ensureWorker() {
+    if (this.#worker) return this.#worker;
+    const worker = this.createWorker();
+    worker.onmessage = (event) => this.#handleMessage(worker, event.data);
+    worker.onerror = (event) => {
+      event.preventDefault?.();
+      this.#failWorker(worker, new Error(event.message || "The Python worker failed."));
+    };
+    worker.onmessageerror = () => this.#failWorker(worker, new Error("The Python worker returned an unreadable message."));
+    this.#worker = worker;
+    return worker;
+  }
+
+  #handleMessage(worker, message) {
+    const job = this.#active;
+    if (!job || job.worker !== worker || message?.runId !== job.id) return;
+    if (message.type === "loading") {
+      if (job.isActive()) job.onLoading(message.message || "Loading Python runtime…");
+      return;
+    }
+    if (message.type === "output" || message.type === "error-output") {
+      if (job.isActive()) job.onOutput(String(message.text ?? ""), message.type === "error-output" ? "error" : "output");
+      return;
+    }
+    if (message.type === "done") {
+      this.#settle(job, null, Number.isInteger(message.exitCode) ? message.exitCode : 0);
+    } else if (message.type === "failure") {
+      const error = new Error(message.message || "Python execution failed.");
+      if (message.name) error.name = message.name;
+      this.#settle(job, error);
+    }
+  }
+
+  #clearJob(job) {
+    clearTimeout(job.timer);
+    job.signal?.removeEventListener("abort", job.abortFromSignal);
+    if (job.run?.cancel === job.cancel) job.run.cancel = null;
+    if (this.#active === job) this.#active = null;
+  }
+
+  #settle(job, error, result) {
+    if (this.#active !== job) return;
+    this.#clearJob(job);
+    error ? job.reject(error) : job.resolve(result);
+  }
+
+  #failWorker(worker, error) {
+    if (this.#worker === worker) {
+      worker.terminate();
+      this.#worker = null;
+    }
+    const job = this.#active;
+    if (job?.worker === worker) this.#settle(job, error);
+  }
+
+  run({
+    entryPath,
+    code,
+    files = [],
+    stdin = "",
+    run,
+    signal,
+    isActive = () => true,
+    onOutput = () => {},
+    onLoading = () => {},
+    timeoutMs = this.timeoutMs
+  }) {
+    if (this.#active) return Promise.reject(new Error("A Python process is already active."));
+    if (signal?.aborted) return Promise.reject(abortError());
+
+    let worker;
+    try { worker = this.#ensureWorker(); }
+    catch (error) { return Promise.reject(error); }
+
+    const id = ++this.#sequence;
+    return new Promise((resolve, reject) => {
+      const job = { id, worker, run, signal, isActive, onOutput, onLoading, resolve, reject, timer: null };
+      job.cancel = () => {
+        if (this.#active !== job) return;
+        this.#clearJob(job);
+        if (this.#worker === worker) this.#worker = null;
+        worker.terminate();
+        reject(abortError());
+      };
+      job.abortFromSignal = () => job.cancel();
+      job.timer = setTimeout(() => {
+        if (this.#active !== job) return;
+        this.#clearJob(job);
+        if (this.#worker === worker) this.#worker = null;
+        worker.terminate();
+        const error = new Error(`Python runtime timed out after ${Math.round(timeoutMs / 1000)} seconds.`);
+        error.name = "TimeoutError";
+        reject(error);
+      }, timeoutMs);
+      this.#active = job;
+      if (run) run.cancel = job.cancel;
+      signal?.addEventListener("abort", job.abortFromSignal, { once: true });
+      try {
+        worker.postMessage({ type: "run", runId: id, entryPath, code, files, stdin: String(stdin) });
+      } catch (error) {
+        this.#failWorker(worker, error);
+      }
+    });
+  }
+
+  cancel() {
+    this.#active?.cancel();
+  }
+
+  reset() {
+    const job = this.#active;
+    if (job) job.cancel();
+    this.#worker?.terminate();
+    this.#worker = null;
   }
 }
+
+export const pythonRuntime = new PythonWorkerRuntime();

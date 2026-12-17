@@ -1,4 +1,15 @@
 import { defineConfig } from "vite";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const pyodideDirectory = fileURLToPath(new URL("./node_modules/pyodide/", import.meta.url));
+const pyodideAssets = new Map([
+  ["pyodide.asm.js", "text/javascript"],
+  ["pyodide.asm.wasm", "application/wasm"],
+  ["python_stdlib.zip", "application/zip"],
+  ["pyodide-lock.json", "application/json"]
+]);
 
 export default defineConfig({
   base: "./",
@@ -8,5 +19,18 @@ export default defineConfig({
     manifest: true,
     outDir: "dist",
     emptyOutDir: true
+  },
+  configureServer(server) {
+    server.middlewares.use("/pyodide", (request, response, next) => {
+      const file = decodeURIComponent(new URL(request.url || "/", "http://localhost").pathname).replace(/^\/+/, "");
+      const mime = pyodideAssets.get(file);
+      if (!mime) return next();
+      readFile(join(pyodideDirectory, file)).then((contents) => {
+        response.statusCode = 200;
+        response.setHeader("content-type", mime);
+        response.setHeader("cache-control", "no-cache");
+        response.end(contents);
+      }).catch(next);
+    });
   }
 });

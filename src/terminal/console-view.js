@@ -8,6 +8,7 @@ export class ConsoleView {
     this.problems = problems;
     this.problemCount = problemCount;
     this.runtimeLabel = runtimeLabel;
+    this.editorProblemCount = 0;
   }
 
   append(message, type = "output") {
@@ -18,15 +19,20 @@ export class ConsoleView {
     if (type === "error") {
       if (this.problems.querySelector(".console-welcome")) this.problems.replaceChildren();
       this.problems.append(this.#line(message, type));
-      this.problemCount.textContent = String(this.problems.querySelectorAll(".console-line.error").length);
-      this.problemCount.hidden = false;
+      this.#updateProblemCount();
     }
   }
 
   clear() {
     this.output.innerHTML = '<div class="console-welcome"><span class="console-prompt">›</span> Run a file to open its terminal output here.</div>';
-    this.problems.innerHTML = '<div class="console-welcome"><span class="console-prompt">✓</span> No problems detected.</div>';
-    this.problemCount.hidden = true;
+    this.problems.replaceChildren();
+    this.problems.innerHTML = '<div class="console-welcome"><span class="console-prompt">✓</span> No runtime errors.</div>';
+    this.#updateProblemCount();
+  }
+
+  setEditorProblemCount(count) {
+    this.editorProblemCount = Math.max(0, Number(count) || 0);
+    this.#updateProblemCount();
   }
 
   setRuntimeLabel(value) {
@@ -44,5 +50,12 @@ export class ConsoleView {
     content.textContent = String(message);
     line.append(time, content);
     return line;
+  }
+
+  #updateProblemCount() {
+    const runtimeCount = this.problems.querySelectorAll(".console-line.error").length;
+    const total = runtimeCount + this.editorProblemCount;
+    this.problemCount.textContent = String(total);
+    this.problemCount.hidden = total === 0;
   }
 }

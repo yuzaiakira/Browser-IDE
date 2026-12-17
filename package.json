@@ -6,14 +6,18 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "vite build && node scripts/generate-precache-manifest.mjs && node scripts/measure-build.mjs && node scripts/clean-build-metadata.mjs",
+    "build": "vite build && node scripts/copy-pyodide-runtime.mjs && node scripts/generate-precache-manifest.mjs && node scripts/measure-build.mjs && node scripts/clean-build-metadata.mjs",
     "preview": "vite preview --host 127.0.0.1",
+    "lint": "eslint src scripts tests vite.config.js eslint.config.js",
     "measure:build": "npm run build",
     "test": "node --test tests/*.test.mjs && node tests/smoke.mjs",
     "test:e2e": "npm run build && node scripts/browser-qualification.mjs",
+    "test:e2e:framework": "npm run build && node scripts/framework-preview-smoke.mjs",
     "test:e2e:firefox": "npm run build && node scripts/firefox-qualification.mjs"
   },
   "dependencies": {
+    "@babel/parser": "7.29.20",
+    "@codemirror/autocomplete": "6.20.4",
     "@codemirror/commands": "6.8.1",
     "@codemirror/lang-cpp": "6.0.2",
     "@codemirror/lang-css": "6.3.1",
@@ -26,16 +30,31 @@
     "@codemirror/lang-python": "6.1.6",
     "@codemirror/lang-rust": "6.0.2",
     "@codemirror/language": "6.13.1",
+    "@codemirror/lint": "6.9.8",
     "@codemirror/search": "6.7.3",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.3",
     "@isomorphic-git/lightning-fs": "4.10.3",
+    "@vue/compiler-sfc": "3.5.47",
     "buffer": "6.0.3",
+    "esbuild-wasm": "0.28.2",
     "isomorphic-git": "1.45.12",
+    "js-interpreter": "6.0.2",
     "jszip": "3.10.1",
-    "typescript": "5.7.2"
+    "nanoid": "5.1.16",
+    "postcss": "8.5.35",
+    "prettier": "3.10.2",
+    "pyodide": "0.26.2",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "typescript": "5.7.2",
+    "vue": "3.5.47"
   },
   "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.17.0",
+    "fake-indexeddb": "6.2.9",
+    "globals": "17.15.0",
     "vite": "8.4.2"
   }
 }

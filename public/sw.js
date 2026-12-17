@@ -1,8 +1,8 @@
-const VERSION = "browser-ide-v1.1.0";
+const VERSION = "browser-ide-v1.3.0";
 const APP_CACHE = `${VERSION}-app`;
-const EXTERNAL_CACHE = `${VERSION}-external`;
-const RUNTIME_CACHE = `${VERSION}-runtime`;
-const EXTERNAL_HOSTS = new Set(["cdn.jsdelivr.net", "esm.sh"]);
+const EXTERNAL_CACHE = "browser-ide-external";
+const RUNTIME_CACHE = "browser-ide-runtime";
+const EXTERNAL_HOSTS = new Set(["cdn.jsdelivr.net", "esm.sh", "cdn.esm.sh"]);
 
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
@@ -20,11 +20,43 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(caches.keys()
-    .then((keys) => Promise.all(keys
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all([
+      ...keys.filter((key) => key.startsWith("browser-ide-") && key.endsWith("-runtime") && key !== RUNTIME_CACHE).map((key) => migrateCache(key, RUNTIME_CACHE)),
+      ...keys.filter((key) => key.startsWith("browser-ide-") && key.endsWith("-external") && key !== EXTERNAL_CACHE).map((key) => migrateCache(key, EXTERNAL_CACHE))
+    ]);
+    await Promise.all(keys
       .filter((key) => key.startsWith("browser-ide-") && ![APP_CACHE, EXTERNAL_CACHE, RUNTIME_CACHE].includes(key))
-      .map((key) => caches.delete(key))))
-    .then(() => self.clients.claim()));
+      .map((key) => caches.delete(key)));
+    await self.clients.claim();
+  })());
+});
+
+async function migrateCache(previousName, nextName) {
+  const previous = await caches.open(previousName);
+  const requests = await previous.keys();
+  if (!requests.length) return;
+  const next = await caches.open(nextName);
+  for (const request of requests) {
+    if (await next.match(request)) continue;
+    const response = await previous.match(request);
+    if (response) await next.put(request, response);
+  }
+}
+
+self.addEventListener("message", (event) => {
+  if (event.data?.type !== "clear-dependency-cache") return;
+  event.waitUntil((async () => {
+    try {
+      const cache = await caches.open(EXTERNAL_CACHE);
+      const requests = await cache.keys();
+      await caches.delete(EXTERNAL_CACHE);
+      event.ports?.[0]?.postMessage({ ok: true, removed: requests.length });
+    } catch (error) {
+      event.ports?.[0]?.postMessage({ ok: false, error: error?.message || String(error) });
+    }
+  })());
 });
 
 async function networkFirst(request, cacheName) {

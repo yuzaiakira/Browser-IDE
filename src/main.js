@@ -1,23 +1,26 @@
 import { createAppState, DEFAULT_RUNTIME_ENDPOINT } from "./core/state.js";
 import { createProjectStore } from "./storage/project-store.js";
-import { extension, fileName, parentPath, validateWorkspacePath } from "./shared/paths.js";
+import { extension, fileName, normalizePath, parentPath, validateWorkspacePath } from "./shared/paths.js";
 import { byteLength, contentEquals, isBinaryContent } from "./shared/files.js";
 import { VirtualFileSystem } from "./workspace/virtual-file-system.js";
 import { ProjectLifecycle } from "./workspace/project-lifecycle.js";
-import { findSearchMatches, searchPattern } from "./search/workspace-search.js";
+import { prepareWorkspaceReplacement, searchPattern, searchWorkspace } from "./search/workspace-search.js";
 import { buildPreviewDocument as buildWorkspacePreview, getPreviewDiagnostics } from "./preview/preview-builder.js";
-import { runJavaScriptInSandbox } from "./runtime/javascript-runner.js";
-import { runPythonLocally } from "./runtime/python-runtime.js";
-import { transpileTypeScript } from "./runtime/typescript-runtime.js";
-import { describeRemoteEndpoint, executeRemote, remoteLanguages, remoteSourceFiles } from "./runtime/remote-executor.js";
+import { readWorkspacePackage } from "./workspace/browser-dependencies.js";
+import { removePackageDependency, updatePackageManifest } from "./workspace/package-manager.js";
 import { entriesFromDirectoryFiles, entriesFromZipFile, readDirectoryHandle } from "./workspace/project-import.js";
 import { writeDirectoryHandle } from "./workspace/project-export.js";
-import { createProjectTemplate, projectTemplateNames } from "./workspace/project-templates.js";
+import { createProjectTemplate, projectTemplateDescriptions } from "./workspace/project-templates.js";
 import { fileLanguage, languageByExtension } from "./editor/languages.js";
 import { renderFileTree } from "./ui/file-tree.js";
 import { saveRuntimeSettings as persistRuntimeSettings } from "./settings/runtime-settings.js";
+import { normalizeEditorSettings, saveEditorSettings } from "./settings/editor-settings.js";
+import { createEditorSettingsController } from "./settings/settings-controller.js";
 import { ConsoleView } from "./terminal/console-view.js";
+import { VirtualShell } from "./terminal/virtual-shell.js";
 import { RuntimeRunController } from "./runtime/run-controller.js";
+import { createRuntimeOrchestrator } from "./runtime/runtime-orchestrator.js";
+import { DebugRuntime } from "./runtime/debug-runtime.js";
 import { DialogManager } from "./ui/dialog-manager.js";
 import { registerApplicationEvents } from "./ui/app-events.js";
 
@@ -95,13 +98,31 @@ This workspace is persisted in your browser. Try the demo files, create folders,
 
 const state = createAppState();
 const runtimeRuns = new RuntimeRunController();
+const debugRuntime = new DebugRuntime();
 const projectStore = createProjectStore();
 const projectLifecycle = new ProjectLifecycle(projectStore);
+const editorSettings = createEditorSettingsController({
+  $, state,
+  persistGlobal: (preferences) => saveEditorSettings(undefined, preferences),
+  scheduleWorkspaceStateSave,
+  recreateEditor: (entry) => createEditor(entry),
+  findEntry,
+  setStatus,
+  appendConsole,
+  closeModal
+});
 let gitRepository = null;
 let gitRepositoryProjectId = null;
+let browserBundler = null;
+let previewBuildController = null;
+let shellProjectId = null;
+let workspaceShell = null;
+const diagnosticsCache = new Map();
+const diagnosticsTimers = new Map();
+const diagnosticsRevisions = new Map();
 const consoleView = new ConsoleView({
   output: $("#console-output"),
-  problems: $("#problems-output"),
+  problems: $("#runtime-problems"),
   problemCount: $("#problem-count"),
   runtimeLabel: $("#runtime-label")
 });
@@ -113,6 +134,66 @@ function attachFileSystem(project) {
 
 function syncProjectEntries() {
   if (state.project && state.fileSystem) state.project.entries = state.fileSystem.entries;
+}
+
+function restoreWorkspaceState(project) {
+  const saved = project.workspaceState || {};
+  const files = new Set((project.entries || []).filter(isFile).map((entry) => entry.path));
+  const folders = new Set((project.entries || []).filter((entry) => entry.kind === "folder").map((entry) => entry.path));
+  state.currentPath = files.has(saved.currentPath) ? saved.currentPath : (project.entries || []).find(isFile)?.path || null;
+  state.openFiles = [...new Set((Array.isArray(saved.openFiles) ? saved.openFiles : []).filter((path) => files.has(path)))];
+  if (state.currentPath && !state.openFiles.includes(state.currentPath)) state.openFiles.push(state.currentPath);
+  if (!state.openFiles.length && state.currentPath) state.openFiles = [state.currentPath];
+  state.expandedPaths = new Set((Array.isArray(saved.expandedPaths) ? saved.expandedPaths : ["src", "examples"]).filter((path) => folders.has(path)));
+  state.sidebarView = ["explorer", "search", "source"].includes(saved.sidebarView) ? saved.sidebarView : "explorer";
+  state.consoleCollapsed = Boolean(saved.consoleCollapsed);
+  state.recoveryRevision = Number(saved.recoveryRevision) || 0;
+  const editorStates = saved.editorStates && typeof saved.editorStates === "object" ? saved.editorStates : {};
+  state.project.workspaceState = {
+    ...saved,
+    editorStates: Object.fromEntries(Object.entries(editorStates).filter(([path]) => files.has(path)))
+  };
+  state.editorPreferences = saved.workspaceSpecificEditorSettings && saved.editorPreferences
+    ? normalizeEditorSettings(saved.editorPreferences)
+    : state.globalEditorPreferences;
+}
+
+function captureWorkspaceState() {
+  if (!state.project) return;
+  const previous = state.project.workspaceState || {};
+  const editorStates = { ...(previous.editorStates || {}) };
+  const editorPath = state.editorPath || state.currentPath;
+  if (state.editorView?.workspaceSnapshot && editorPath) editorStates[editorPath] = state.editorView.workspaceSnapshot();
+  state.project.workspaceState = {
+    ...previous,
+    openFiles: [...state.openFiles],
+    currentPath: state.currentPath,
+    expandedPaths: [...state.expandedPaths],
+    sidebarView: state.sidebarView,
+    consoleCollapsed: state.consoleCollapsed,
+    editorStates
+  };
+}
+
+function scheduleWorkspaceStateSave() {
+  if (!state.project) return;
+  clearTimeout(state.workspaceStateTimer);
+  state.workspaceStateTimer = setTimeout(() => {
+    state.workspaceStateTimer = null;
+    captureWorkspaceState();
+    projectStore.saveWorkspaceState(state.project.id, state.project.workspaceState).catch((error) => {
+      setStatus("Could not save editor position", "error");
+      appendConsole(`Could not save editor and workspace state: ${error.message || error}`, "error");
+    });
+  }, 400);
+}
+
+function persistWorkspaceStateNow() {
+  if (!state.project) return;
+  clearTimeout(state.workspaceStateTimer);
+  state.workspaceStateTimer = null;
+  captureWorkspaceState();
+  return projectStore.saveWorkspaceState(state.project.id, state.project.workspaceState);
 }
 
 function workspaceEntries() {
@@ -134,19 +215,31 @@ async function activateProject(project, message = "", { saveCurrent = true, pers
   // named file in the incoming project with text from the outgoing project.
   createEditor(null);
   const nextProject = clone(project);
+  if (persist) {
+    const savedWorkspaceState = await projectStore.loadWorkspaceState(nextProject.id);
+    if (savedWorkspaceState) nextProject.workspaceState = { ...(nextProject.workspaceState || {}), ...savedWorkspaceState };
+  }
   const nextFileSystem = new VirtualFileSystem(nextProject.entries || []);
   nextProject.entries = nextFileSystem.entries;
   if (persist) await projectLifecycle.put(nextProject);
   clearTimeout(state.saveTimer);
+  state.saveTimer = null;
+  clearTimeout(state.workspaceStateTimer);
+  state.workspaceStateTimer = null;
+  clearTimeout(state.recoveryTimer);
+  state.recoveryTimer = null;
   state.project = nextProject;
   state.fileSystem = nextFileSystem;
+  restoreWorkspaceState(nextProject);
   state.projectConflict = false;
   $("#conflict-save-copy").hidden = true;
   setProjectBaseline();
-  state.currentPath = firstFile()?.path || null;
-  state.openFiles = state.currentPath ? [state.currentPath] : [];
-  state.expandedPaths = new Set(state.project.entries.filter((entry) => entry.kind === "folder").map((entry) => entry.path));
+  if (!state.currentPath) state.currentPath = firstFile()?.path || null;
+  if (!state.openFiles.length && state.currentPath) state.openFiles = [state.currentPath];
+  if (!state.expandedPaths.size) state.expandedPaths = new Set(state.project.entries.filter((entry) => entry.kind === "folder").map((entry) => entry.path));
   renderAll();
+  setSidebarView(state.sidebarView);
+  $("#console-body").style.display = state.consoleCollapsed ? "none" : "block";
   if (state.currentPath) openFile(state.currentPath); else createEditor(null);
   clearConsole();
   closeModal();
@@ -272,10 +365,13 @@ async function deleteSavedProject(id) {
 
 async function loadWorkspace() {
   state.project = await projectLifecycle.load(() => createProject());
+  const savedWorkspaceState = await projectStore.loadWorkspaceState(state.project.id);
+  if (savedWorkspaceState) state.project.workspaceState = { ...(state.project.workspaceState || {}), ...savedWorkspaceState };
   attachFileSystem(state.project);
+  restoreWorkspaceState(state.project);
   setProjectBaseline();
-  state.currentPath = firstFile()?.path || null;
-  if (state.currentPath) state.openFiles = [state.currentPath];
+  if (!state.currentPath) state.currentPath = firstFile()?.path || null;
+  if (!state.openFiles.length && state.currentPath) state.openFiles = [state.currentPath];
 }
 
 function firstFile() { return state.project?.entries.find(isFile); }
@@ -292,18 +388,72 @@ function setDirty(value) {
 
 function scheduleSave() {
   clearTimeout(state.saveTimer);
-  state.saveTimer = setTimeout(() => saveWorkspace(true).catch(() => {}), 550);
+  scheduleRecoverySnapshot();
+  state.saveTimer = setTimeout(() => {
+    state.saveTimer = null;
+    saveWorkspace(true).catch(() => {});
+  }, state.editorPreferences.autosaveDelay);
+}
+
+function recoveryKey(projectId = state.project?.id) {
+  return projectId ? `${projectId}:${state.recoveryTabId}` : null;
+}
+
+function scheduleRecoverySnapshot() {
+  clearTimeout(state.recoveryTimer);
+  state.recoveryTimer = setTimeout(() => { void writeRecoverySnapshot(); }, 120);
+}
+
+function writeRecoverySnapshot() {
+  if (!state.project) return Promise.resolve();
+  clearTimeout(state.recoveryTimer);
+  syncEditorToFile();
+  syncProjectEntries();
+  captureWorkspaceState();
+  state.recoveryRevision = Math.max(Date.now(), state.recoveryRevision + 1);
+  state.project.workspaceState = {
+    ...state.project.workspaceState,
+    recoveryOwner: state.recoveryTabId,
+    recoveryRevision: state.recoveryRevision
+  };
+  const snapshot = {
+    key: recoveryKey(),
+    projectId: state.project.id,
+    tabId: state.recoveryTabId,
+    revision: state.recoveryRevision,
+    baseUpdatedAt: state.project.updatedAt ?? null,
+    capturedAt: Date.now(),
+    project: clone(state.project)
+  };
+  state.recoveryWrite = state.recoveryWrite.catch(() => {}).then(() => projectStore.saveRecoverySnapshot(snapshot));
+  state.recoveryWrite = state.recoveryWrite.catch((error) => {
+    setStatus("Could not preserve unsaved changes", "error");
+    appendConsole(`Could not preserve a recovery copy: ${error.message || error}`, "error");
+  });
+  return state.recoveryWrite;
 }
 
 async function saveWorkspace(silent = false) {
   if (state.projectConflict) { setStatus("Project changed in another tab · save a copy before leaving", "error"); return false; }
+  clearTimeout(state.saveTimer);
+  state.saveTimer = null;
   const expectedUpdatedAt = state.project.updatedAt ?? null;
   const nextUpdatedAt = Math.max(Date.now(), Number(expectedUpdatedAt || 0) + 1);
   try {
+    if (state.editorPreferences.formatOnSave) await formatActiveFile({ quiet: true, duringSave: true });
     syncEditorToFile();
     syncProjectEntries();
+    captureWorkspaceState();
+    state.project.workspaceState = {
+      ...state.project.workspaceState,
+      recoveryOwner: state.recoveryTabId,
+      recoveryRevision: state.recoveryRevision
+    };
     state.project.updatedAt = nextUpdatedAt;
     await projectLifecycle.save(state.project, expectedUpdatedAt);
+    clearTimeout(state.recoveryTimer);
+    await state.recoveryWrite.catch(() => {});
+    await projectStore.clearRecoverySnapshot(recoveryKey());
     setDirty(false);
     $("#conflict-save-copy").hidden = true;
     renderSourceChanges();
@@ -329,12 +479,15 @@ async function saveWorkspace(silent = false) {
 async function saveConflictCopy() {
   if (!state.projectConflict) return;
   try {
+    clearTimeout(state.saveTimer);
+    state.saveTimer = null;
     syncEditorToFile(); syncProjectEntries();
     const copy = clone(state.project);
     copy.id = uid();
     copy.name = `${copy.name || "untitled-project"} (conflict copy)`;
     copy.updatedAt = Date.now();
     await projectLifecycle.put(copy);
+    await projectStore.clearRecoverySnapshot(recoveryKey()).catch(() => {});
     state.project = copy;
     state.projectConflict = false;
     $("#conflict-save-copy").hidden = true;
@@ -348,11 +501,133 @@ async function saveConflictCopy() {
   }
 }
 
+function showNextRecoveryCandidate() {
+  const candidate = state.pendingRecoveries.shift();
+  state.activeRecovery = candidate || null;
+  if (!candidate) {
+    closeModal();
+    return;
+  }
+  const current = candidate.currentProject;
+  const canRestore = current && candidate.projectId === state.project?.id
+    && Number(candidate.baseUpdatedAt ?? 0) === Number(current.updatedAt ?? 0);
+  $("#recovery-project-name").textContent = candidate.project.name || "Untitled workspace";
+  $("#recovery-details").textContent = `An unsaved browser session was captured ${new Date(candidate.capturedAt || Date.now()).toLocaleString()}. It contains ${(candidate.project.entries || []).filter(isFile).length} files.`;
+  $("[data-action='recovery-restore']").hidden = !canRestore;
+  dialogManager.show("recovery-modal");
+}
+
+async function loadRecoveryCandidates() {
+  try {
+    const records = await projectStore.listRecoverySnapshots();
+    const candidates = [];
+    for (const record of records) {
+      const currentProject = await projectLifecycle.get(record.projectId);
+      const savedState = currentProject?.workspaceState || {};
+      const alreadySaved = record.tabId === savedState.recoveryOwner
+        && Number(record.revision || 0) <= Number(savedState.recoveryRevision || 0);
+      if (alreadySaved) {
+        await projectStore.clearRecoverySnapshot(record.key).catch(() => {});
+        continue;
+      }
+      candidates.push({ ...record, currentProject });
+    }
+    state.pendingRecoveries = candidates;
+    showNextRecoveryCandidate();
+  } catch (error) {
+    setStatus("Could not check for recovered work", "error");
+    appendConsole(`Could not check workspace recovery data: ${error.message || error}`, "error");
+  }
+}
+
+async function dismissRecoveryCandidate() {
+  const candidate = state.activeRecovery;
+  if (!candidate) return;
+  try {
+    await projectStore.clearRecoverySnapshot(candidate.key);
+    state.activeRecovery = null;
+    setStatus("Kept the saved workspace version", "success");
+    showNextRecoveryCandidate();
+  } catch (error) {
+    setStatus("Could not clear the recovery copy", "error");
+    appendConsole(`Recovery data was kept because it could not be cleared: ${error.message || error}`, "error");
+  }
+}
+
+async function recoverAsProject(candidate = state.activeRecovery) {
+  if (!candidate) return false;
+  try {
+    const recovered = clone(candidate.project);
+    recovered.id = uid();
+    recovered.name = `${recovered.name || "untitled-project"} (recovered)`;
+    recovered.updatedAt = Date.now();
+    recovered.workspaceState = {
+      ...(recovered.workspaceState || {}),
+      recoveryOwner: state.recoveryTabId,
+      recoveryRevision: Number(candidate.revision) || 0
+    };
+    await projectLifecycle.put(recovered);
+    await projectStore.clearRecoverySnapshot(candidate.key);
+    state.activeRecovery = null;
+    await activateProject(recovered, `Recovered changes as ${recovered.name}.`, { saveCurrent: false, persist: false });
+    if (candidate === state.pendingRecoveries[0]) state.pendingRecoveries.shift();
+    showNextRecoveryCandidate();
+    return true;
+  } catch (error) {
+    setStatus("Could not recover the workspace copy", "error");
+    appendConsole(`Could not save recovered work as a project: ${error.message || error}`, "error");
+    return false;
+  }
+}
+
+async function restoreRecoveryCandidate() {
+  const candidate = state.activeRecovery;
+  if (!candidate) return;
+  const currentProject = await projectLifecycle.get(candidate.projectId);
+  if (!currentProject || Number(currentProject.updatedAt ?? 0) !== Number(candidate.baseUpdatedAt ?? 0)) {
+    candidate.currentProject = currentProject;
+    $("[data-action='recovery-restore']").hidden = true;
+    setStatus("Saved project changed; recover the snapshot as a separate project", "error");
+    return;
+  }
+  try {
+    const recovered = clone(candidate.project);
+    recovered.updatedAt = Math.max(Date.now(), Number(currentProject.updatedAt || 0) + 1);
+    recovered.workspaceState = {
+      ...(recovered.workspaceState || {}),
+      recoveryOwner: state.recoveryTabId,
+      recoveryRevision: Number(candidate.revision) || 0
+    };
+    await projectLifecycle.save(recovered, currentProject.updatedAt ?? null);
+    await projectStore.clearRecoverySnapshot(candidate.key);
+    state.activeRecovery = null;
+    await activateProject(recovered, "Recovered unsaved workspace changes.", { saveCurrent: false, persist: false });
+    setStatus("Recovered unsaved workspace changes", "success");
+    showNextRecoveryCandidate();
+  } catch (error) {
+    if (error.code === "PROJECT_CONFLICT") {
+      candidate.currentProject = await projectLifecycle.get(candidate.projectId);
+      $("[data-action='recovery-restore']").hidden = true;
+      setStatus("Saved project changed; recover the snapshot as a separate project", "error");
+      return;
+    }
+    setStatus("Could not restore the recovery copy", "error");
+    appendConsole(`Could not restore recovered changes: ${error.message || error}`, "error");
+  }
+}
+
 function syncEditorToFile() {
-  if (!state.editorView || !state.currentPath) return;
-  const entry = findEntry(state.currentPath);
+  if (!state.editorView || !state.editorPath) return;
+  const entry = findEntry(state.editorPath);
   if (entry && isFile(entry)) {
-    state.fileSystem.updateFile(state.currentPath, state.editorView.state.doc.toString());
+    state.fileSystem.updateFile(state.editorPath, state.editorView.state.doc.toString());
+    if (state.project && state.editorView.workspaceSnapshot) {
+      const previous = state.project.workspaceState || {};
+      state.project.workspaceState = {
+        ...previous,
+        editorStates: { ...(previous.editorStates || {}), [state.editorPath]: state.editorView.workspaceSnapshot() }
+      };
+    }
   }
 }
 
@@ -484,7 +759,102 @@ function setSidebarView(view) {
   $("#source-view").hidden = next !== "source";
   $$(`[data-panel]`).forEach((button) => button.classList.toggle("active", button.dataset.panel === next));
   if (next === "search") { renderSearchResults(); $("#search-query")?.focus(); }
-  if (next === "source") { renderSourceChanges(); renderGitStatus(); }
+  if (next === "source") { renderSourceChanges(); renderPackageManager(); renderGitStatus(); }
+}
+
+function renderPackageManager() {
+  const list = $("#package-dependencies");
+  if (!list) return;
+  list.replaceChildren();
+  if (!state.project) return;
+  const { dependencies, error } = readWorkspacePackage(workspaceEntries());
+  if (error) {
+    $("#package-output").textContent = error;
+    $("#package-output").classList.add("error");
+    return;
+  }
+  $("#package-output").classList.remove("error");
+  const packages = Object.entries(dependencies).sort(([first], [second]) => first.localeCompare(second));
+  if (!packages.length) {
+    const empty = document.createElement("p"); empty.className = "git-empty"; empty.textContent = "No package dependencies declared."; list.append(empty);
+  }
+  for (const [name, version] of packages) {
+    const row = document.createElement("div"); row.className = "package-row";
+    const label = document.createElement("span"); label.className = "package-name"; label.title = `${name}@${version}`; label.textContent = name;
+    const versionLabel = document.createElement("span"); versionLabel.className = "package-version"; versionLabel.textContent = ` ${version}`; label.append(versionLabel);
+    const remove = document.createElement("button"); remove.type = "button"; remove.className = "package-remove"; remove.dataset.action = "remove-package"; remove.dataset.packageName = name; remove.textContent = "Remove"; remove.setAttribute("aria-label", `Remove ${name}`);
+    row.append(label, remove); list.append(row);
+  }
+}
+
+function persistPackageManifest(content) {
+  syncEditorToFile();
+  const packageFile = findEntry("package.json");
+  if (packageFile?.kind === "file") state.fileSystem.updateFile("package.json", content);
+  else state.fileSystem.createFile("package.json", content);
+  if (state.currentPath === "package.json" && state.editorView) {
+    state.editorView.dispatch({ changes: { from: 0, to: state.editorView.state.doc.length, insert: content } });
+  }
+  syncProjectEntries();
+  renderAll();
+  setDirty(true);
+  scheduleSave();
+}
+
+function addPackageDependency() {
+  const output = $("#package-output");
+  try {
+    const name = $("#package-name").value.trim();
+    const version = $("#package-version").value.trim();
+    const current = findEntry("package.json");
+    const content = current?.kind === "file" && typeof current.content === "string" ? current.content : "";
+    const next = updatePackageManifest(content, { name, version });
+    persistPackageManifest(next);
+    $("#package-name").value = "";
+    $("#package-version").value = "";
+    output.textContent = `Declared ${name}@${version}. The browser build resolves it from esm.sh when you build or run.`;
+    output.classList.remove("error");
+  } catch (error) {
+    output.textContent = error.message || String(error);
+    output.classList.add("error");
+  }
+}
+
+function removePackageDependencyAction(event) {
+  const output = $("#package-output");
+  const name = event.target.closest("[data-package-name]")?.dataset.packageName;
+  try {
+    const current = findEntry("package.json");
+    if (!current || current.kind !== "file" || typeof current.content !== "string") throw new Error("A readable package.json is required to remove a dependency.");
+    persistPackageManifest(removePackageDependency(current.content, name));
+    output.textContent = `Removed ${name} from package.json.`;
+    output.classList.remove("error");
+  } catch (error) {
+    output.textContent = error.message || String(error);
+    output.classList.add("error");
+  }
+}
+
+async function clearDependencyCache() {
+  const output = $("#package-output");
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration();
+    const worker = navigator.serviceWorker?.controller || registration?.active;
+    if (!worker) throw new Error("Dependency cache controls are available after the service worker is active.");
+    const channel = new MessageChannel();
+    const response = new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("Timed out waiting for the dependency cache.")), 3000);
+      channel.port1.onmessage = ({ data }) => { clearTimeout(timeout); resolve(data); };
+    });
+    worker.postMessage({ type: "clear-dependency-cache" }, [channel.port2]);
+    const result = await response;
+    if (!result?.ok) throw new Error(result?.error || "Could not clear the dependency cache.");
+    output.textContent = `Cleared ${result.removed} cached browser package response(s).`;
+    output.classList.remove("error");
+  } catch (error) {
+    output.textContent = error.message || String(error);
+    output.classList.add("error");
+  }
 }
 
 async function activeGitRepository() {
@@ -622,9 +992,11 @@ async function runGitAction(action, path = "") {
 
 function renderSearchResults() {
   const results = $("#search-results");
+  const summary = $("#search-summary");
   if (!results || !state.project) return;
   const query = $("#search-query")?.value || "";
   results.replaceChildren();
+  if (summary) summary.textContent = "";
   if (!query.trim()) {
     const empty = document.createElement("div");
     empty.className = "sidebar-empty";
@@ -633,40 +1005,34 @@ function renderSearchResults() {
     return;
   }
   const options = { caseSensitive: $("#search-case")?.checked, wholeWord: $("#search-word")?.checked };
-  let total = 0;
-  for (const entry of workspaceEntries().filter(isFile)) {
-    const matches = findSearchMatches(entry.content || "", query, options);
-    for (const match of matches) {
-      total += 1;
-      const result = document.createElement("button");
-      result.type = "button";
-      result.className = "search-result";
-      const path = document.createElement("span");
-      path.className = "search-result-path";
-      const pathText = document.createElement("span");
-      pathText.textContent = `${entry.path}:${match.lineNumber}`;
-      const count = document.createElement("span");
-      count.className = "search-result-count";
-      count.textContent = "match";
-      path.append(pathText, count);
-      const line = document.createElement("span");
-      line.className = "search-result-line";
-      line.textContent = match.line;
-      result.append(path, line);
-      result.addEventListener("click", () => openSearchResult(entry.path, match.lineNumber));
-      results.append(result);
-    }
+  const search = searchWorkspace(workspaceEntries(), query, options, 200);
+  if (summary && search.matchCount) {
+    summary.textContent = `${search.matchCount} match${search.matchCount === 1 ? "" : "es"} in ${search.fileCount} file${search.fileCount === 1 ? "" : "s"}${search.truncated ? " · first 200 matching lines shown" : ""}`;
   }
-  if (!total) {
+  for (const match of search.results) {
+    const result = document.createElement("button");
+    result.type = "button";
+    result.className = "search-result";
+    const path = document.createElement("span");
+    path.className = "search-result-path";
+    const pathText = document.createElement("span");
+    pathText.textContent = `${match.path}:${match.lineNumber}`;
+    const count = document.createElement("span");
+    count.className = "search-result-count";
+    count.textContent = `${match.count} ${match.count === 1 ? "match" : "matches"}`;
+    path.append(pathText, count);
+    const line = document.createElement("span");
+    line.className = "search-result-line";
+    line.textContent = match.line;
+    result.append(path, line);
+    result.addEventListener("click", () => openSearchResult(match.path, match.lineNumber));
+    results.append(result);
+  }
+  if (!search.matchCount) {
     const empty = document.createElement("div");
     empty.className = "sidebar-empty";
     empty.textContent = "No matches in this workspace.";
     results.append(empty);
-  } else if (total >= 200) {
-    const note = document.createElement("div");
-    note.className = "sidebar-empty";
-    note.textContent = "Showing the first 200 matches.";
-    results.append(note);
   }
 }
 
@@ -684,20 +1050,86 @@ function replaceSearchMatches() {
   if (!query.trim()) { setStatus("Enter a search query first", "error"); return; }
   const replacement = $("#search-replace")?.value || "";
   const options = { caseSensitive: $("#search-case")?.checked, wholeWord: $("#search-word")?.checked };
-  const regex = searchPattern(query, options);
-  let replacements = 0;
-  for (const entry of workspaceEntries().filter(isFile)) {
-    const matches = entry.content?.match(regex);
-    if (!matches?.length) continue;
-    replacements += matches.length;
-    state.fileSystem.updateFile(entry.path, entry.content.replace(regex, replacement));
+  const plan = prepareWorkspaceReplacement(workspaceEntries(), query, replacement, options);
+  if (plan.error) { setStatus(plan.error, "error"); return; }
+  if (!plan.matchCount) { setStatus("No matches to replace", "info"); return; }
+  state.pendingWorkspaceReplacement = { ...plan, query, replacement, options };
+  renderReplacementPreview();
+  $("#replace-preview").hidden = false;
+  setStatus(`Review ${plan.matchCount} replacement${plan.matchCount === 1 ? "" : "s"} in ${plan.files.length} file${plan.files.length === 1 ? "" : "s"}.`, "info");
+}
+
+function renderReplacementPreview() {
+  const plan = state.pendingWorkspaceReplacement;
+  const list = $("#replace-preview-list");
+  list.replaceChildren();
+  if (!plan) return;
+  $("#replace-preview-count").textContent = `${plan.matchCount} match${plan.matchCount === 1 ? "" : "es"} in ${plan.files.length} file${plan.files.length === 1 ? "" : "s"}`;
+  for (const file of plan.files) {
+    const row = document.createElement("article");
+    row.className = "replace-preview-file";
+    const heading = document.createElement("strong");
+    heading.textContent = `${file.path} · ${file.matchCount}`;
+    const before = file.before.split("\n");
+    const after = file.after.split("\n");
+    const regex = searchPattern(plan.query, plan.options);
+    const first = regex.exec(file.before);
+    const lineNumber = first ? file.before.slice(0, first.index).split("\n").length - 1 : 0;
+    const sample = document.createElement("pre");
+    sample.textContent = `− ${before[lineNumber] || ""}\n+ ${after[lineNumber] || ""}`;
+    row.append(heading, sample);
+    list.append(row);
   }
-  if (!replacements) { setStatus("No matches to replace", "info"); return; }
+}
+
+function cancelWorkspaceReplacement() {
+  state.pendingWorkspaceReplacement = null;
+  $("#replace-preview").hidden = true;
+}
+
+function applyWorkspaceReplacement() {
+  const plan = state.pendingWorkspaceReplacement;
+  if (!plan) return;
+  if (plan.files.some((file) => findEntry(file.path)?.content !== file.before)) {
+    cancelWorkspaceReplacement();
+    setStatus("Workspace changed after this preview. Review the replacement again.", "error");
+    return;
+  }
+  for (const file of plan.files) {
+    if (file.path === state.currentPath && state.editorView) {
+      state.editorView.dispatch({ changes: { from: 0, to: state.editorView.state.doc.length, insert: file.after } });
+    } else state.fileSystem.updateFile(file.path, file.after);
+  }
+  state.lastWorkspaceReplacement = plan;
+  state.pendingWorkspaceReplacement = null;
+  $("#replace-preview").hidden = true;
+  $("#undo-workspace-replace").hidden = false;
   syncProjectEntries();
-  if (state.currentPath) createEditor(findEntry(state.currentPath));
   renderTree(); renderSearchResults(); renderSourceChanges(); setDirty(true); scheduleSave();
-  appendConsole(`Replaced ${replacements} match${replacements === 1 ? "" : "es"}.`, "success");
+  appendConsole(`Replaced ${plan.matchCount} match${plan.matchCount === 1 ? "" : "es"} in ${plan.files.length} file${plan.files.length === 1 ? "" : "s"}.`, "success");
   setStatus("Workspace updated", "success");
+}
+
+function undoWorkspaceReplacement() {
+  const plan = state.lastWorkspaceReplacement;
+  if (!plan) return;
+  if (plan.files.some((file) => findEntry(file.path)?.content !== file.after)) {
+    state.lastWorkspaceReplacement = null;
+    $("#undo-workspace-replace").hidden = true;
+    setStatus("Some affected files changed after replacement; undo was canceled to preserve those edits.", "error");
+    return;
+  }
+  for (const file of plan.files) {
+    if (file.path === state.currentPath && state.editorView) {
+      state.editorView.dispatch({ changes: { from: 0, to: state.editorView.state.doc.length, insert: file.before } });
+    } else state.fileSystem.updateFile(file.path, file.before);
+  }
+  state.lastWorkspaceReplacement = null;
+  $("#undo-workspace-replace").hidden = true;
+  syncProjectEntries();
+  renderTree(); renderSearchResults(); renderSourceChanges(); setDirty(true); scheduleSave();
+  appendConsole(`Undid workspace replacement across ${plan.files.length} file${plan.files.length === 1 ? "" : "s"}.`, "success");
+  setStatus("Workspace replacement undone", "success");
 }
 
 function renderSourceChanges() {
@@ -751,6 +1183,7 @@ function commandDefinitions() {
     { id: "save-project", label: "Save locally", hint: "Persist in this browser", run: () => saveWorkspace() },
     { id: "export-project", label: "Export ZIP", hint: "Download the workspace", run: exportProject },
     { id: "search", label: "Search in workspace", hint: "Find files and replace matches", run: () => setSidebarView("search") },
+    { id: "quick-open", label: "Quick Open File", hint: "Search workspace paths and open a file", run: openQuickOpen },
     { id: "changes", label: "Show workspace changes", hint: "Review this session", run: () => setSidebarView("source") },
     { id: "format-file", label: "Format active file", hint: "Normalize the current document", run: formatActiveFile },
     { id: "run", label: "Run active file", hint: "Execute or preview the current file", run: runActiveFile },
@@ -765,12 +1198,15 @@ function renderCommandList() {
   const query = $("#command-query")?.value.trim().toLowerCase() || "";
   if (!list) return;
   list.replaceChildren();
-  const commands = commandDefinitions().filter((command) => !query || `${command.label} ${command.hint}`.toLowerCase().includes(query));
+  const commands = state.commandMode === "files"
+    ? workspaceEntries().filter(isFile).filter((entry) => !query || entry.path.toLowerCase().includes(query))
+      .map((entry) => ({ id: `file:${entry.path}`, label: fileName(entry.path), hint: entry.path }))
+    : commandDefinitions().filter((command) => !query || `${command.label} ${command.hint}`.toLowerCase().includes(query));
   state.commandSelection = Math.min(state.commandSelection, Math.max(0, commands.length - 1));
   if (!commands.length) {
     const empty = document.createElement("div");
     empty.className = "command-empty";
-    empty.textContent = "No matching commands.";
+    empty.textContent = state.commandMode === "files" ? "No matching workspace files." : "No matching commands.";
     list.append(empty);
     return;
   }
@@ -789,20 +1225,37 @@ function renderCommandList() {
   });
 }
 
-function openCommandPalette() {
+function openCommandPalette(mode = "commands") {
   const palette = $("#command-palette");
   if (!palette) return;
+  state.commandReturnFocus = document.activeElement;
+  state.commandMode = mode === "files" ? "files" : "commands";
   closeModal();
   palette.hidden = false;
   state.commandSelection = 0;
+  $("#command-palette-title").textContent = state.commandMode === "files" ? "Quick Open" : "Command Palette";
+  $("#command-query").placeholder = state.commandMode === "files" ? "Search workspace files…" : "Type a command…";
   $("#command-query").value = "";
   renderCommandList();
   $("#command-query").focus();
 }
 
-function closeCommandPalette() { $("#command-palette").hidden = true; }
+function openQuickOpen() { openCommandPalette("files"); }
+
+function closeCommandPalette() {
+  $("#command-palette").hidden = true;
+  const returnFocus = state.commandReturnFocus;
+  state.commandReturnFocus = null;
+  if (returnFocus?.isConnected && !returnFocus.closest("[hidden]")) returnFocus.focus();
+}
 
 function runCommand(id) {
+  if (state.commandMode === "files" && id.startsWith("file:")) {
+    const path = id.slice("file:".length);
+    closeCommandPalette();
+    openFile(path);
+    return;
+  }
   const command = commandDefinitions().find((item) => item.id === id);
   closeCommandPalette();
   command?.run();
@@ -827,8 +1280,10 @@ function renderTabs() {
 
 function createEditor(entry) {
   const generation = ++state.editorGeneration;
+  syncEditorToFile();
   if (state.editorView) state.editorView.destroy();
   state.editorView = null;
+  state.editorPath = null;
   const editorHost = $("#editor"); editorHost.replaceChildren();
   if (!entry || !isFile(entry)) { $("#empty-editor").hidden = false; return; }
   if (isBinaryContent(entry.content)) {
@@ -846,29 +1301,51 @@ function createEditor(entry) {
     state.editorView = createCodeEditor({
       host: editorHost,
       entry,
+      snapshot: state.project?.workspaceState?.editorStates?.[entry.path],
+      settings: state.editorPreferences,
+      breakpointLines: state.project?.workspaceState?.breakpoints?.[entry.path] || [],
+      onBreakpointToggle: (path, line, enabled) => {
+        const workspaceState = { ...(state.project.workspaceState || {}) };
+        const breakpoints = { ...(workspaceState.breakpoints || {}) };
+        const lines = new Set(breakpoints[path] || []);
+        enabled ? lines.add(line) : lines.delete(line);
+        if (lines.size) breakpoints[path] = [...lines].sort((a, b) => a - b); else delete breakpoints[path];
+        workspaceState.breakpoints = breakpoints;
+        state.project.workspaceState = workspaceState;
+        scheduleWorkspaceStateSave();
+        setStatus(`${enabled ? "Added" : "Removed"} breakpoint at ${path}:${line}`, "success");
+      },
       onDocumentChange: (content) => {
         const current = findEntry(state.currentPath);
         if (current) state.fileSystem.updateFile(state.currentPath, content);
+        scheduleSourceDiagnostics(state.currentPath, content);
+        if (state.suppressEditorSave) return;
         setDirty(true);
         scheduleSave();
       },
       onCursorChange: updateCursor,
+      onWorkspaceChange: scheduleWorkspaceStateSave,
       onLanguageError: (error) => appendConsole(`Could not load syntax highlighting: ${error.message || error}`, "error")
     });
+    state.editorPath = entry.path;
+    scheduleSourceDiagnostics(entry.path, entry.content);
+    scheduleWorkspaceStateSave();
   }).catch((error) => appendConsole(`Could not load the code editor: ${error.message || error}`, "error"));
 }
 
 function updateCursor(editorState) {
   const position = editorState.selection.main.head;
+  state.cursorLine = editorState.doc.lineAt(position).number;
   const line = editorState.doc.lineAt(position);
   $("#cursor-position").textContent = `Ln ${line.number}, Col ${position - line.from + 1}`;
+  scheduleWorkspaceStateSave();
 }
 
 function openFile(path) {
   const entry = findEntry(path); if (!entry || !isFile(entry)) return;
   syncEditorToFile(); state.currentPath = path;
   if (!state.openFiles.includes(path)) state.openFiles.push(path);
-  createEditor(entry); renderTree(); renderTabs(); renderProjectMeta(); updateFileStatus(path); setDirty(false);
+  createEditor(entry); renderTree(); renderTabs(); renderProjectMeta(); updateFileStatus(path); setDirty(false); scheduleWorkspaceStateSave();
 }
 
 function closeFile(path) {
@@ -1090,10 +1567,243 @@ function appendConsole(message, type = "output") {
 function clearConsole() { consoleView.clear(); }
 function setRuntimeLabel(value) { consoleView.setRuntimeLabel(value); }
 
+function currentVirtualShell() {
+  if (!state.project) throw new Error("Open a workspace before using the shell.");
+  if (shellProjectId !== state.project.id) {
+    const savedCwd = state.project.workspaceState?.terminalCwd || "";
+    try {
+      workspaceShell = new VirtualShell(savedCwd);
+      const current = workspaceShell.cwd ? findEntry(workspaceShell.cwd) : null;
+      if (workspaceShell.cwd && (!current || current.kind !== "folder")) workspaceShell = new VirtualShell();
+    } catch { workspaceShell = new VirtualShell(); }
+    shellProjectId = state.project.id;
+  }
+  return workspaceShell;
+}
+
+function updateTerminalPrompt(cwd = currentVirtualShell().cwd) {
+  $("#terminal-prompt").textContent = `/${cwd} $`;
+}
+
+function writeTerminalLine(text, type = "output") {
+  const line = document.createElement("div");
+  line.className = `terminal-line ${type}`;
+  line.textContent = String(text);
+  $("#terminal-history").append(line);
+  const history = $("#terminal-history");
+  history.scrollTop = history.scrollHeight;
+}
+
+function submitTerminalCommand() {
+  const input = $("#terminal-input");
+  const command = input.value.trim();
+  if (!command) return;
+  input.value = "";
+  const shell = currentVirtualShell();
+  writeTerminalLine(`/${shell.cwd} $ ${command}`, "command");
+  const result = shell.execute(command, state.fileSystem, {
+    confirmDelete: (path) => window.confirm(`Remove ${path} from this workspace? This operation will be saved locally.`)
+  });
+  if (shell.cwd && (!findEntry(shell.cwd) || findEntry(shell.cwd).kind !== "folder")) {
+    shell.cwd = "";
+    result.cwd = "";
+  }
+  if (result.clear) $("#terminal-history").replaceChildren();
+  for (const item of result.output) writeTerminalLine(item.text, item.type);
+  updateTerminalPrompt(result.cwd);
+  const workspaceState = { ...(state.project.workspaceState || {}), terminalCwd: result.cwd };
+  state.project.workspaceState = workspaceState;
+  scheduleWorkspaceStateSave();
+  if (result.changed) {
+    syncProjectEntries();
+    renderAll();
+    setDirty(true);
+    scheduleSave();
+  }
+  if (result.runPath) {
+    openFile(result.runPath);
+    showOutputTab();
+    runActiveFile();
+  } else $("#terminal-input").focus();
+}
+
+function renderEditorDiagnostics() {
+  const container = $("#editor-problems");
+  if (!container) return;
+  container.replaceChildren();
+  const projectId = state.project?.id;
+  if (!projectId) { consoleView.setEditorProblemCount(0); return; }
+  let total = 0;
+  for (const [key, items] of diagnosticsCache) {
+    const separator = key.indexOf("\u0000");
+    if (key.slice(0, separator) !== projectId) continue;
+    const path = key.slice(separator + 1);
+    if (!findEntry(path)) continue;
+    for (const diagnostic of items) {
+      total += 1;
+      const row = document.createElement("button");
+      row.type = "button"; row.className = `problem-item ${diagnostic.severity}`;
+      row.dataset.action = "open-problem"; row.dataset.problemPath = path;
+      row.dataset.problemLine = String(diagnostic.line); row.dataset.problemColumn = String(diagnostic.column);
+      row.textContent = `${path}:${diagnostic.line}:${diagnostic.column} · ${diagnostic.message}`;
+      row.title = row.textContent;
+      container.append(row);
+    }
+  }
+  consoleView.setEditorProblemCount(total);
+}
+
+function scheduleSourceDiagnostics(path, source) {
+  const projectId = state.project?.id;
+  if (!projectId || typeof source !== "string") return;
+  const key = `${projectId}\u0000${path}`;
+  const revision = (diagnosticsRevisions.get(key) || 0) + 1;
+  diagnosticsRevisions.set(key, revision);
+  clearTimeout(diagnosticsTimers.get(key));
+  diagnosticsTimers.set(key, setTimeout(async () => {
+    diagnosticsTimers.delete(key);
+    try {
+      const { diagnoseSource, supportsDiagnostics } = await import("./editor/diagnostics.js");
+      const diagnostics = supportsDiagnostics(path) ? await diagnoseSource(path, source) : [];
+      if (diagnosticsRevisions.get(key) !== revision) return;
+      diagnosticsCache.set(key, diagnostics);
+      renderEditorDiagnostics();
+      if (state.project?.id === projectId && state.currentPath === path && state.editorView) {
+        const { updateCodeEditorDiagnostics } = await import("./editor/code-editor.js");
+        updateCodeEditorDiagnostics(state.editorView, diagnostics);
+      }
+    } catch (error) {
+      appendConsole(`Diagnostics could not analyze ${path}: ${error.message || error}`, "info");
+    }
+  }, 300));
+}
+
+async function openProblemAction(event) {
+  const button = event.target.closest("[data-problem-path]");
+  const path = button?.dataset.problemPath;
+  if (!path) return;
+  const line = Number(button.dataset.problemLine) || 1;
+  const column = Number(button.dataset.problemColumn) || 1;
+  openFile(path);
+  for (let attempt = 0; attempt < 40 && (!state.editorView || state.editorPath !== path); attempt += 1) {
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+  const view = state.editorView;
+  if (!view || state.editorPath !== path) return;
+  const position = view.state.doc.line(Math.min(line, view.state.doc.lines));
+  const offset = Math.min(position.to, position.from + column - 1);
+  view.dispatch({ selection: { anchor: offset } });
+  view.focus();
+  const coords = view.coordsAtPos(offset);
+  if (coords) {
+    const bounds = view.scrollDOM.getBoundingClientRect();
+    if (coords.top < bounds.top) view.scrollDOM.scrollTop -= bounds.top - coords.top;
+    else if (coords.bottom > bounds.bottom) view.scrollDOM.scrollTop += coords.bottom - bounds.bottom;
+  }
+}
+
 function showOutputTab() {
   $("#console-output").hidden = false;
+  $("#terminal-view").hidden = true;
   $("#problems-output").hidden = true;
+  $("#debug-output").hidden = true;
+  $(".stdin-panel").hidden = false;
   $$(`[data-console-tab]`).forEach((button) => button.classList.toggle("active", button.dataset.consoleTab === "output"));
+}
+
+function showDebugTab() {
+  $("#console-output").hidden = true;
+  $("#terminal-view").hidden = true;
+  $("#problems-output").hidden = true;
+  $("#debug-output").hidden = false;
+  $(".stdin-panel").hidden = false;
+  $$(`[data-console-tab]`).forEach((button) => button.classList.toggle("active", button.dataset.consoleTab === "debug"));
+}
+
+function updateDebuggerControls({ paused = false, active = debugRuntime.active } = {}) {
+  $("[data-action='debug-pause']").disabled = !active || paused;
+  $("[data-action='debug-resume']").disabled = !active || !paused;
+  $("[data-action='debug-step-over']").disabled = !active || !paused;
+  $("[data-action='debug-step-into']").disabled = !active || !paused;
+  $("[data-action='debug-step-out']").disabled = !active || !paused;
+  $("[data-action='debug-stop']").disabled = !active;
+}
+
+function renderDebuggerSnapshot(snapshot) {
+  $("#debug-location").textContent = `Paused at ${snapshot.path}:${snapshot.line}:${snapshot.column} · ${snapshot.reason}`;
+  const stack = $("#debug-call-stack");
+  stack.replaceChildren();
+  for (const frame of snapshot.callStack || []) {
+    const item = document.createElement("li");
+    item.textContent = `${frame.name} (${frame.path}:${frame.line})`;
+    stack.append(item);
+  }
+  const variables = $("#debug-variables");
+  variables.replaceChildren();
+  for (const [name, value] of Object.entries(snapshot.variables || {})) {
+    const term = document.createElement("dt"); term.textContent = name;
+    const detail = document.createElement("dd");
+    detail.textContent = typeof value === "string" ? value : JSON.stringify(value);
+    variables.append(term, detail);
+  }
+  const line = state.editorView?.state.doc.line(Math.min(snapshot.line, state.editorView.state.doc.lines));
+  if (line) state.editorView.dispatch({ selection: { anchor: line.from }, scrollIntoView: true });
+  updateDebuggerControls({ paused: true });
+}
+
+function startDebugger() {
+  if (debugRuntime.active) { debugRuntime.stop(); return; }
+  const entry = findEntry(state.currentPath);
+  if (!entry || !isFile(entry)) { setStatus("Select a JavaScript file to debug", "error"); return; }
+  if (!["js", "cjs"].includes(extension(entry.path))) {
+    appendConsole("The debugger currently supports classic ES5 JavaScript in .js and .cjs files. Modules, TypeScript, JSX, and newer syntax are not supported.", "error");
+    showDebugTab();
+    return;
+  }
+  syncEditorToFile();
+  $("#debug-location").textContent = "Starting isolated JavaScript debugger…";
+  $("#debug-call-stack").replaceChildren();
+  $("#debug-variables").replaceChildren();
+  showDebugTab();
+  setRuntimeLabel("Starting debugger");
+  setStatus("Starting debugger…");
+  const lines = state.editorView?.getBreakpointLines?.() || state.project?.workspaceState?.breakpoints?.[entry.path] || [];
+  try {
+    debugRuntime.start({
+      source: entry.content,
+      path: entry.path,
+      breakpoints: lines,
+      onEvent: (event) => {
+        if (event.type === "started") {
+          setRuntimeLabel("Debugging");
+          updateDebuggerControls({ paused: false, active: true });
+        } else if (event.type === "running") {
+          $("#debug-location").textContent = "Running in isolated interpreter…";
+          updateDebuggerControls({ paused: false, active: true });
+        } else if (event.type === "paused") {
+          renderDebuggerSnapshot(event);
+          setStatus(`Paused at ${event.path}:${event.line}`, "info");
+        } else if (event.type === "output") {
+          appendConsole(event.text, event.level === "error" ? "error" : event.level === "warning" ? "info" : "output");
+        } else if (event.type === "exception") {
+          const location = event.line ? ` at ${entry.path}:${event.line}` : "";
+          $("#debug-location").textContent = `Exception${location}: ${event.message}`;
+          appendConsole(`Debugger exception${location}: ${event.message}`, "error");
+        } else if (event.type === "done") {
+          updateDebuggerControls({ active: false, paused: false });
+          setRuntimeLabel(event.stopped ? "Debugger stopped" : event.exitCode === 0 ? "Debug complete" : "Debug failed");
+          if (event.stopped) $("#debug-location").textContent = "Debugging stopped.";
+          else if (event.exitCode === 0) $("#debug-location").textContent = `Execution completed after ${event.steps ?? 0} interpreter steps.`;
+          setStatus(event.exitCode === 0 ? "Debugging complete" : "Debugger stopped or failed", event.exitCode === 0 ? "success" : "info");
+        }
+      }
+    });
+  } catch (error) {
+    updateDebuggerControls({ active: false, paused: false });
+    setRuntimeLabel("Debugger failed");
+    $("#debug-location").textContent = error.message || String(error);
+    appendConsole(`Could not start debugger: ${error.message || error}`, "error");
+  }
 }
 
 function updateRunControls(running) {
@@ -1104,153 +1814,133 @@ function updateRunControls(running) {
   $(".stop-button").hidden = !running;
 }
 
-function isRunActive(run) { return runtimeRuns.isActive(run); }
-
-function startRun(entry) {
-  const run = runtimeRuns.start(entry);
-  updateRunControls(true);
-  return run;
-}
-
-function stopActiveRun() {
-  const run = runtimeRuns.active;
-  if (!run) return;
-  showOutputTab();
-  runtimeRuns.cancel(run);
-  updateRunControls(false);
-  setRuntimeLabel("Stopped");
-  setStatus("Run stopped");
-  appendConsole("Process stopped by user.", "info");
-}
-
-function finishRun(run, code = 0) {
-  if (!isRunActive(run)) return;
-  const elapsed = Math.max(1, Math.round(performance.now() - run.startedAt));
-  appendConsole(`Process exited with code ${code} · ${elapsed} ms.`, code === 0 ? "success" : "error");
-  runtimeRuns.finish(run);
-  updateRunControls(false);
-  setRuntimeLabel(code === 0 ? "Ready" : `Exit ${code}`);
-  setStatus(code === 0 ? "Run completed" : "Run failed", code === 0 ? "success" : "error");
-}
-
-function getStdin() { return $("#stdin-input").value.replace(/\r\n/g, "\n"); }
-
-function showPreview(html) { const frame = $("#preview-frame"); frame.srcdoc = html; $("#preview-empty").hidden = true; }
-
-function buildPreviewDocument(activeEntry = findEntry(state.currentPath)) {
-  return buildWorkspacePreview(workspaceEntries(), activeEntry);
-}
-
-async function runActiveFile() {
-  if (runtimeRuns.active) { stopActiveRun(); return; }
-  syncEditorToFile();
-  const entry = findEntry(state.currentPath);
-  if (!entry || !isFile(entry)) { appendConsole("Select a file to run.", "error"); return; }
-  if (isBinaryContent(entry.content)) { appendConsole("Binary assets cannot be run as source code.", "error"); return; }
-  const run = startRun(entry);
-  showOutputTab();
-  clearConsole();
-  setRuntimeLabel(`Running ${fileName(entry.path)}`);
-  setStatus("Running…");
-  appendConsole(`› ${entry.path}`, "info");
-  const language = fileLanguage(entry.path);
-  try {
-    let exitCode = 0;
-    if (language === "html" || language === "css") {
-      showPreview(buildPreviewDocument(entry));
-      reportPreviewDiagnostics(entry);
-      appendConsole("Preview updated.", "success");
-    }
-    else if (language === "javascript") {
-      const executable = ["ts", "tsx"].includes(extension(entry.path)) ? await transpileTypeScript(entry.content, entry.path, {
-        isActive: () => isRunActive(run),
-        onLoading: () => appendConsole("Loading TypeScript compiler…", "info")
-      }) : entry.content;
-      if (!isRunActive(run)) return;
-      exitCode = await runJavaScript(executable, run);
-    }
-    else if (language === "python") await runPython(entry.content, run);
-    else exitCode = await runRemote(entry, run);
-    if (isRunActive(run)) finishRun(run, exitCode);
-  } catch (error) {
-    if (run.canceled || error?.name === "AbortError") return;
-    appendConsole(error.message || error, "error");
-    if (isRunActive(run)) finishRun(run, 1);
-  }
-}
-
-function runJavaScript(code, run) {
+function showPreview(html, title = "local") {
+  const frame = $("#preview-frame");
+  const previewNonce = state.previewNonce;
+  frame.onload = () => {
+    if (state.previewNonce === previewNonce) $("#preview-address").textContent = `browser-preview / ${title}`;
+  };
+  frame.srcdoc = html;
   $("#preview-empty").hidden = true;
-  return runJavaScriptInSandbox({
-    frame: $("#preview-frame"),
-    windowObject: window,
-    code,
-    run,
-    runId: run.id,
-    isActive: () => isRunActive(run),
-    onOutput: appendConsole
-  });
 }
 
-async function runPython(code, run) {
-  await runPythonLocally(code, {
-    getStdin,
-    isActive: () => isRunActive(run),
-    onOutput: appendConsole,
-    onLoading: () => appendConsole("Loading Python runtime (WebAssembly)…", "info")
-  });
-}
-
-function runtimeTargetFor(entry) {
-  const automatic = remoteLanguages[fileLanguage(entry.path)];
-  const selectedLanguage = $("#runtime-language").value || state.settings.runtimeLanguage;
-  const language = selectedLanguage === "auto" ? automatic?.language : selectedLanguage;
-  if (!language) return null;
-  return { language, version: $("#runtime-version").value.trim() || "*" };
-}
-
-async function runRemote(entry, run) {
-  const target = runtimeTargetFor(entry);
-  if (!target) throw new Error(`No runtime is configured for ${fileLanguage(entry.path)} yet.`);
-  const files = remoteSourceFiles(workspaceEntries(), entry, target.language);
-  const names = files.map((file) => file.name).join("\n");
-  const approved = window.confirm(`This run will send ${files.length} source file(s) and program input to ${describeRemoteEndpoint(state.settings.runtimeEndpoint)}. Continue?\n\n${names}`);
-  if (!approved) {
-    runtimeRuns.cancel(run);
-    updateRunControls(false);
-    setRuntimeLabel("Canceled");
-    setStatus("Remote run canceled");
-    appendConsole("Remote run canceled. No source was sent.", "info");
-    return 0;
+function previewBuildEntry(activeEntry) {
+  const entries = workspaceEntries();
+  const supported = new Set(["js", "mjs", "ts", "jsx", "tsx", "vue"]);
+  const packageInfo = readWorkspacePackage(entries);
+  const hasReact = Object.hasOwn(packageInfo.dependencies, "react");
+  const hasVue = Object.hasOwn(packageInfo.dependencies, "vue");
+  if (activeEntry && supported.has(extension(activeEntry.path))) {
+    const usesModules = /\b(?:import|export)\s*(?:[^'";]*?\s+from\s*)?["']|\bimport\s*\(/.test(activeEntry.content || "");
+    if (["jsx", "tsx", "vue"].includes(extension(activeEntry.path)) || usesModules || hasReact || hasVue) return activeEntry.path;
   }
-  appendConsole(`Sending ${files.length} source file(s) to ${describeRemoteEndpoint(state.settings.runtimeEndpoint)}…`, "info");
-  const result = await executeRemote(entry, target, {
-    endpoint: state.settings.runtimeEndpoint,
-    stdin: getStdin(),
-    signal: run.controller.signal,
-    files
-  });
-  result.output.forEach(({ text, type }) => appendConsole(text, type));
-  return result.exitCode;
+  if (activeEntry && ["html", "htm"].includes(extension(activeEntry.path))) {
+    const document = new DOMParser().parseFromString(activeEntry.content || "", "text/html");
+    for (const script of document.querySelectorAll('script[type="module"][src]')) {
+      const source = script.getAttribute("src")?.trim();
+      if (!source || /^(?:[a-z]+:|\/\/)/i.test(source)) continue;
+      const path = normalizePath(source.startsWith("/") ? source.slice(1) : `${parentPath(activeEntry.path) || ""}/${source}`);
+      const entry = entries.find((item) => item.path === path && isFile(item));
+      if (entry && supported.has(extension(path))) return path;
+    }
+  }
+  if (hasReact || hasVue) {
+    const choices = hasReact
+      ? ["src/main.jsx", "src/main.tsx", "src/main.js", "main.jsx", "main.js"]
+      : ["src/main.vue", "src/main.ts", "src/main.js", "main.js"];
+    return choices.map((path) => entries.find((item) => item.path === path && isFile(item))).find(Boolean)?.path || null;
+  }
+  return null;
 }
 
-function reportPreviewDiagnostics(activeEntry) {
-  for (const diagnostic of getPreviewDiagnostics(workspaceEntries(), activeEntry)) appendConsole(`Preview warning: ${diagnostic}`, "info");
+async function buildPreview(activeEntry, signal = null) {
+  previewBuildController?.abort();
+  const controller = new AbortController();
+  previewBuildController = controller;
+  const abortBuild = () => controller.abort();
+  signal?.addEventListener("abort", abortBuild, { once: true });
+  try {
+    const entries = workspaceEntries();
+    const entryPath = previewBuildEntry(activeEntry);
+    let output = null;
+    if (entryPath) {
+      const { BrowserBundler } = await import("./build/browser-bundler.js");
+      browserBundler ||= new BrowserBundler();
+      appendConsole(`Building workspace entry ${entryPath}…`, "info");
+      output = await browserBundler.bundle({
+        entryPath,
+        files: entries,
+        signal: controller.signal,
+        onProgress: (message) => setStatus(message, "info")
+      });
+      if (controller.signal.aborted) return 1;
+      for (const warning of output.warnings) appendConsole(`Build warning: ${warning}`, "info");
+      appendConsole(`Built ${output.inputCount} modules (${output.outputBytes.toLocaleString()} bytes).`, "success");
+    }
+    state.previewNonce = uid();
+    const previewDocument = buildWorkspacePreview(entries, activeEntry, output, state.previewNonce);
+    const previewTitle = new DOMParser().parseFromString(previewDocument, "text/html").title || fileName(activeEntry?.path || "local");
+    switchRightTab("preview");
+    showPreview(previewDocument, previewTitle);
+    reportPreviewDiagnostics(activeEntry, Boolean(output));
+    return 0;
+  } catch (error) {
+    if (error?.name === "AbortError" || controller.signal.aborted) return 1;
+    appendConsole(`Preview build failed: ${error.message || error}`, "error");
+    setStatus("Preview build failed", "error");
+    return 1;
+  } finally {
+    signal?.removeEventListener("abort", abortBuild);
+    if (previewBuildController === controller) previewBuildController = null;
+  }
+}
+
+const runtimeOrchestrator = createRuntimeOrchestrator({
+  state, runtimeRuns, $, findEntry, workspaceEntries, syncEditorToFile, previewBuildEntry, buildPreview,
+  isFile, appendConsole, clearConsole, setRuntimeLabel, setStatus, showOutputTab, updateRunControls
+});
+
+function runActiveFile() { return runtimeOrchestrator.runActiveFile(); }
+function stopActiveRun() { return runtimeOrchestrator.stopActiveRun(); }
+
+function reportPreviewDiagnostics(activeEntry, bundled = false) {
+  for (const diagnostic of getPreviewDiagnostics(workspaceEntries(), activeEntry, { bundled })) appendConsole(`Preview warning: ${diagnostic}`, "info");
 }
 
 function refreshPreview() {
   const activeEntry = findEntry(state.currentPath);
-  showPreview(buildPreviewDocument(activeEntry));
-  reportPreviewDiagnostics(activeEntry);
-  appendConsole("Preview refreshed.", "info");
+  return buildPreview(activeEntry).then((code) => { if (code === 0) appendConsole("Preview refreshed.", "info"); });
 }
 
-function formatActiveFile() {
-  const entry = findEntry(state.currentPath); if (!entry || !state.editorView) return;
-  const language = fileLanguage(entry.path); let content = state.editorView.state.doc.toString();
-  if (language === "json") { try { content = JSON.stringify(JSON.parse(content), null, 2); } catch { appendConsole("JSON is not valid yet, so it was not formatted.", "error"); return; } }
-  else content = content.split("\n").map((line) => line.replace(/[ \t]+$/g, "")).join("\n").trimEnd() + "\n";
-  state.editorView.dispatch({ changes: { from: 0, to: state.editorView.state.doc.length, insert: content } }); appendConsole("Active file formatted.", "success");
+async function formatActiveFile({ quiet = false, duringSave = false } = {}) {
+  const entry = findEntry(state.currentPath);
+  const view = state.editorView;
+  if (!entry || !view || isBinaryContent(entry.content)) return false;
+  const path = entry.path;
+  const original = view.state.doc.toString();
+  try {
+    const { formatSource, formatterParserForPath } = await import("./settings/formatter.js");
+    if (!formatterParserForPath(path)) {
+      if (!quiet) appendConsole(`Formatting is not supported for ${path}.`, "info");
+      return false;
+    }
+    const formatted = await formatSource(path, original, state.editorPreferences);
+    if (state.currentPath !== path || state.editorView !== view) return false;
+    if (formatted !== original) {
+      state.suppressEditorSave = true;
+      try { view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: formatted } }); }
+      finally { state.suppressEditorSave = false; }
+      const current = findEntry(path);
+      if (current) state.fileSystem.updateFile(path, formatted);
+      setDirty(true);
+      if (!duringSave) scheduleSave();
+    }
+    if (!quiet) appendConsole(`Formatted ${path} with Prettier.`, "success");
+    return true;
+  } catch (error) {
+    if (!quiet) appendConsole(`Could not format ${path}: ${error.message || error}`, "error");
+    return false;
+  }
 }
 
 function downloadBlob(blob, name) {
@@ -1331,18 +2021,33 @@ async function saveProjectToDisk() {
   } catch (error) { if (error?.name !== "AbortError") appendConsole(`Could not save folder: ${error.message}`, "error"); }
 }
 
-async function newProject() {
-  const name = prompt("Project name", "untitled-project"); if (!name) return;
-  const template = prompt(`Choose a starter template (${projectTemplateNames.join(", ")})`, "vanilla");
-  if (!template) return;
-  let entries;
-  try { entries = createProjectTemplate(name, template); }
-  catch (error) { alert(error.message); return; }
-  const project = createProject(name, entries);
-  await activateProject(project, `Created ${name}.`);
+function newProject() {
+  $("#new-project-name").value = "untitled-project";
+  $("#project-template").value = "html";
+  updateTemplateDescription();
+  showModal("new-project-modal");
+  $("#new-project-name").select();
 }
 
-function renderAll() { renderTree(); renderTabs(); renderProjectMeta(); updateFileStatus(state.currentPath); renderSourceChanges(); }
+function updateTemplateDescription() {
+  const template = $("#project-template").value;
+  $("#project-template-description").textContent = projectTemplateDescriptions[template] || "Choose a supported starter project.";
+}
+
+async function createProjectFromTemplate() {
+  const name = $("#new-project-name").value.trim();
+  if (!name) { $("#new-project-name").focus(); setStatus("Enter a project name", "error"); return; }
+  const template = $("#project-template").value;
+  try {
+    const entries = createProjectTemplate(name, template);
+    await activateProject(createProject(name, entries), `Created ${name} · ${template} template.`);
+  } catch (error) {
+    setStatus("Could not create project", "error");
+    appendConsole(`Could not create project: ${error.message || error}`, "error");
+  }
+}
+
+function renderAll() { renderTree(); renderTabs(); renderProjectMeta(); updateFileStatus(state.currentPath); renderSourceChanges(); renderPackageManager(); renderEditorDiagnostics(); if (state.project) updateTerminalPrompt(); }
 
 function showModal(id) { dialogManager.show(id); }
 function closeModal() { dialogManager.close(); }
@@ -1350,7 +2055,24 @@ function closeModal() { dialogManager.close(); }
 function registerServiceWorker() {
   if (!("serviceWorker" in navigator)) return;
   if (location.protocol !== "https:" && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") return;
-  navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => {});
+  navigator.serviceWorker.register("./sw.js", { scope: "./" }).then((registration) => {
+    let hasControlledPage = Boolean(navigator.serviceWorker.controller);
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hasControlledPage) { hasControlledPage = true; return; }
+      setStatus("Browser IDE updated. Reload to use the new version.", "info");
+    });
+    registration.addEventListener("updatefound", () => {
+      const installing = registration.installing;
+      installing?.addEventListener("statechange", () => {
+        if (installing.state === "installed" && navigator.serviceWorker.controller) {
+          setStatus("A Browser IDE update is ready. Reload to apply it.", "info");
+        }
+      });
+    });
+  }).catch((error) => {
+    setStatus("Offline support is unavailable in this browser context", "error");
+    appendConsole(`Could not register the offline app worker: ${error.message || error}`, "error");
+  });
 }
 
 function saveRuntimeSettings() {
@@ -1369,13 +2091,44 @@ function saveRuntimeSettings() {
 }
 
 function switchRightTab(tab) {
+  const panel = $(".right-panel");
+  const mobile = matchMedia("(max-width: 980px)").matches;
+  panel.classList.remove("is-hidden");
+  panel.classList.toggle("mobile-open", mobile);
+  $("[data-action=\"toggle-preview-panel\"]")?.setAttribute("aria-expanded", String(mobile));
   $("#preview-view").hidden = tab !== "preview"; $("#runtime-view").hidden = tab !== "runtime";
   $$(`[data-right-tab]`).forEach((button) => button.classList.toggle("active", button.dataset.rightTab === tab));
 }
 
+function toggleRightPanel() {
+  const panel = $(".right-panel");
+  const mobile = matchMedia("(max-width: 980px)").matches;
+  if (mobile) {
+    const open = !panel.classList.contains("mobile-open");
+    panel.classList.toggle("mobile-open", open);
+    $("[data-action=\"toggle-preview-panel\"]")?.setAttribute("aria-expanded", String(open));
+  } else {
+    panel.classList.toggle("is-hidden");
+    $("[data-action=\"toggle-preview-panel\"]")?.setAttribute("aria-expanded", String(!panel.classList.contains("is-hidden")));
+  }
+}
+
 function setupEvents() {
+  $("#project-template").addEventListener("change", updateTemplateDescription);
+  window.addEventListener("message", (event) => {
+    const frame = $("#preview-frame");
+    if (event.source !== frame.contentWindow || event.data?.source !== "browser-ide-preview" || event.data?.nonce !== state.previewNonce) return;
+    if (event.data.type === "ready") {
+      $("#preview-address").textContent = `browser-preview / ${event.data.message}`;
+      return;
+    }
+    const type = event.data.type === "error" ? "error" : event.data.type === "warn" ? "info" : "output";
+    appendConsole(`Preview: ${event.data.message}`, type);
+    if (type === "error") setStatus("Preview reported an error", "error");
+  });
   const actions = {
     "new-project": newProject,
+    "create-project-template": createProjectFromTemplate,
     "open-project": openProject,
     "import-zip": () => $("#zip-input").click(),
     "save-project": saveProjectToDisk,
@@ -1385,22 +2138,43 @@ function setupEvents() {
     "refresh-tree": renderTree,
     run: runActiveFile,
     "stop-run": stopActiveRun,
+    "debug-start": startDebugger,
+    "debug-pause": () => debugRuntime.command("pause"),
+    "debug-resume": () => debugRuntime.command("resume"),
+    "debug-step-over": () => debugRuntime.command("stepOver"),
+    "debug-step-into": () => debugRuntime.command("stepInto"),
+    "debug-step-out": () => debugRuntime.command("stepOut"),
+    "debug-stop": () => debugRuntime.stop(),
     "clear-console": clearConsole,
+    "terminal-command": submitTerminalCommand,
+    "open-terminal": () => { if (state.project) updateTerminalPrompt(); $("#terminal-input").focus(); },
     "refresh-preview": refreshPreview,
     "format-file": formatActiveFile,
     "replace-search": replaceSearchMatches,
+    "apply-search-replace": applyWorkspaceReplacement,
+    "cancel-search-replace": cancelWorkspaceReplacement,
+    "undo-workspace-replace": undoWorkspaceReplacement,
     "mark-clean": markAllClean,
-    settings: () => showModal("settings-modal"),
+    settings: () => { editorSettings.render(); showModal("settings-modal"); },
     help: () => showModal("help-modal"),
     "close-modal": closeModal,
     "open-runtime": () => { closeModal(); switchRightTab("runtime"); },
     "toggle-console": () => { state.consoleCollapsed = !state.consoleCollapsed; $("#console-body").style.display = state.consoleCollapsed ? "none" : "block"; },
     "toggle-sidebar": () => $(".sidebar").classList.toggle("is-hidden"),
-    "toggle-right-panel": () => $(".right-panel").classList.toggle("is-hidden"),
-    "toggle-preview-panel": () => $(".right-panel").classList.toggle("mobile-open"),
+    "toggle-right-panel": toggleRightPanel,
+    "toggle-preview-panel": toggleRightPanel,
     "project-menu": async () => { syncEditorToFile(); await saveWorkspace(true); showModal("projects-modal"); await renderProjectList(); },
-    "save-runtime": saveRuntimeSettings
+    "save-runtime": saveRuntimeSettings,
+    "save-editor-settings": editorSettings.apply,
+    "editor-settings-reset": editorSettings.restoreDefaults
   };
+  actions["open-problem"] = openProblemAction;
+  actions["add-package"] = addPackageDependency;
+  actions["remove-package"] = removePackageDependencyAction;
+  actions["clear-dependency-cache"] = clearDependencyCache;
+  actions["recovery-restore"] = restoreRecoveryCandidate;
+  actions["recovery-copy"] = () => recoverAsProject();
+  actions["recovery-dismiss"] = dismissRecoveryCandidate;
   for (const action of ["git-init", "git-commit", "git-new-branch", "git-checkout"]) {
     actions[action] = () => runGitAction(action);
   }
@@ -1420,6 +2194,17 @@ function setupEvents() {
 
 async function boot() {
   registerServiceWorker();
+  window.addEventListener("pagehide", () => {
+    clearTimeout(state.recoveryTimer);
+    void persistWorkspaceStateNow()?.catch(() => {});
+    if (state.project && (state.dirty || state.saveTimer)) void writeRecoverySnapshot();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden" && state.project) {
+      void persistWorkspaceStateNow()?.catch(() => {});
+      if (state.dirty || state.saveTimer) void writeRecoverySnapshot();
+    }
+  });
   let loadError = null;
   try { await loadWorkspace(); } catch (error) {
     loadError = error;
@@ -1434,6 +2219,7 @@ async function boot() {
   setupEvents(); renderAll(); if (state.currentPath) openFile(state.currentPath);
   if (loadError) setStatus("Loaded a new workspace; saved data could not be opened", "error");
   else setStatus("Ready");
+  await loadRecoveryCandidates();
 }
 
 boot();

@@ -1,0 +1,74 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createRuntimeOrchestrator } from "../src/runtime/runtime-orchestrator.js";
+import { RuntimeRunController } from "../src/runtime/run-controller.js";
+
+function harness({ path = "index.html", content = "<h1>demo</h1>", buildCode = 0, pendingBuild = false, stdin = "", javascriptExitCode = 0 } = {}) {
+  const entry = { path, kind: "file", content };
+  const state = { currentPath: path, settings: { runtimeLanguage: "auto", runtimeEndpoint: "http://localhost/executor" } };
+  const values = new Map([
+    ["#stdin-input", { value: stdin }],
+    ["#runtime-language", { value: "auto" }],
+    ["#runtime-version", { value: "" }],
+    ["#preview-empty", { hidden: false }],
+    ["#preview-frame", {}]
+  ]);
+  const events = [];
+  let time = 10;
+  const runtimeRuns = new RuntimeRunController(() => time++);
+  const orchestrator = createRuntimeOrchestrator({
+    state,
+    runtimeRuns,
+    $: (selector) => values.get(selector) || { value: "" },
+    $$: () => [],
+    findEntry: () => entry,
+    workspaceEntries: () => [entry],
+    syncEditorToFile: () => events.push("sync"),
+    previewBuildEntry: () => null,
+    buildPreview: () => pendingBuild ? new Promise(() => {}) : Promise.resolve(buildCode),
+    runJavaScriptInSandbox: async (request) => { events.push(["javascript", request]); return javascriptExitCode; },
+    isFile: (value) => value?.kind === "file",
+    appendConsole: (message, type) => events.push(["output", message, type]),
+    clearConsole: () => events.push("clear"),
+    setRuntimeLabel: (value) => events.push(["label", value]),
+    setStatus: (value, type) => events.push(["status", value, type]),
+    showOutputTab: () => events.push("output-tab"),
+    updateRunControls: (running) => events.push(["controls", running]),
+    windowObject: { confirm: () => false },
+    performanceObject: { now: () => time++ }
+  });
+  return { orchestrator, runtimeRuns, events, values };
+}
+
+test("runtime orchestration syncs the editor, builds web files, and reports completion", async () => {
+  const { orchestrator, runtimeRuns, events } = harness();
+  await orchestrator.runActiveFile();
+  assert.equal(runtimeRuns.active, null);
+  assert.ok(events.includes("sync"));
+  assert.ok(events.includes("clear"));
+  assert.ok(events.some((event) => Array.isArray(event) && event[0] === "output" && event[1] === "Preview updated."));
+  assert.ok(events.some((event) => Array.isArray(event) && event[0] === "status" && event[1] === "Run completed"));
+});
+
+test("runtime orchestration preserves failure exit codes and can stop an active process", async () => {
+  const failed = harness({ buildCode: 1 });
+  await failed.orchestrator.runActiveFile();
+  assert.ok(failed.events.some((event) => Array.isArray(event) && event[0] === "label" && event[1] === "Exit 1"));
+  assert.ok(failed.events.some((event) => Array.isArray(event) && event[0] === "status" && event[1] === "Run failed"));
+
+  const running = harness({ pendingBuild: true });
+  running.orchestrator.runActiveFile();
+  assert.ok(running.runtimeRuns.active, "active work remains stoppable until its runtime returns");
+  running.orchestrator.stopActiveRun();
+  assert.equal(running.runtimeRuns.active, null);
+  assert.ok(running.events.includes("output-tab"));
+  assert.ok(running.events.some((event) => Array.isArray(event) && event[0] === "label" && event[1] === "Stopped"));
+});
+
+test("JavaScript execution receives normalized program input from the terminal input control", async () => {
+  const { orchestrator, events } = harness({ path: "src/main.js", content: "console.log(readLine())", stdin: "first line" + String.fromCharCode(13, 10) + "second line" });
+  await orchestrator.runActiveFile();
+  const execution = events.find((event) => Array.isArray(event) && event[0] === "javascript")?.[1];
+  assert.equal(execution.stdin, "first line\nsecond line");
+  assert.equal(events.at(-1)[1], "Run completed");
+});

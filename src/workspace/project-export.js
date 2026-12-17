@@ -119,7 +119,7 @@ export async function writeDirectoryHandle(directory, inputEntries, { confirmDel
     const rollbackNote = rollbackErrors.length
       ? ` Some destination files could not be restored: ${rollbackErrors.join("; ")}`
       : " All changed destination files were restored.";
-    throw new Error(`Folder synchronization failed: ${error.message || error}.${rollbackNote}`);
+    throw new Error(`Folder synchronization failed: ${error.message || error}.${rollbackNote}`, { cause: error });
   }
 
   return { saved: true, writtenFiles: files.length, createdOrEnsuredFolders: folderPaths.size, removedFiles: staleFiles.length };

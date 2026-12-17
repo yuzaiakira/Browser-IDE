@@ -63,6 +63,48 @@ test("preview resolves declared package imports through a browser import map", (
   assert.ok(!getPreviewDiagnostics(entries, entries.find((entry) => entry.path === "index.html")).some((message) => /not declared/.test(message)));
 });
 
+test("bundled preview replaces local source modules and enforces a restricted preview policy", () => {
+  const entries = [
+    { path: "index.html", kind: "file", content: '<!doctype html><html><head></head><body><div id="root"></div><script type="module" src="./src/main.jsx"></script></body></html>' },
+    { path: "src/main.jsx", kind: "file", content: 'import App from "./App.jsx"; render(<App />);' },
+    { path: "src/App.jsx", kind: "file", content: "export default function App() { return <h1>unbundled source</h1> }" }
+  ];
+  const html = buildPreviewDocument(entries, entries[0], { javascript: "document.body.dataset.built = 'true';", css: "body { color: red; }" });
+  assert.match(html, /data-browser-ide-build/);
+  assert.doesNotMatch(html, /<script type="module" data-browser-ide-build/, "the browser bundler emits an inline classic script because its output is an IIFE");
+  assert.match(html, /document\.body\.dataset\.built/);
+  assert.match(html, /body \{ color: red; \}/);
+  assert.doesNotMatch(html, /unbundled source/);
+  assert.match(html, /default-src 'none'/, "preview CSP denies unlisted sources by default");
+  assert.match(html, /connect-src 'none'/, "preview scripts cannot send network requests");
+  assert.doesNotMatch(html, /script-src 'unsafe-inline' https:\/\/esm\.sh/, "a compiled local bundle has no network script allowance");
+  assert.doesNotMatch(html, /type="importmap"/, "a compiled local bundle does not retain external package import maps");
+});
+
+test("preview bridge carries a per-build nonce and reports the loaded page title", () => {
+  const entries = [{ path: "index.html", kind: "file", content: "<!doctype html><title>Local page</title>" }];
+  const html = buildPreviewDocument(entries, entries[0], null, "preview-token-42");
+  assert.match(html, /nonce="preview-token-42"/);
+  assert.match(html, /send\("ready",document\.title/);
+});
+
+test("bundled preview preserves framework runtime code containing HTML closing-tag text", () => {
+  const entries = [{ path: "index.html", kind: "file", content: "<!doctype html><html><head></head><body><main></main></body></html>" }];
+  const code = `const closingTag = "</body>"; const parser = /<\\/body>/i;`;
+  const html = buildPreviewDocument(entries, entries[0], { javascript: code });
+  assert.ok(html.includes(code));
+  assert.match(html, /<\/script><\/body><\/html>$/);
+});
+
+test("bundled preview diagnostics accept local modules handled by the browser bundler", () => {
+  const entries = [
+    { path: "src/main.js", kind: "file", content: 'import App from "./App.js"; export default App;' },
+    { path: "src/App.js", kind: "file", content: "export default 1;" }
+  ];
+  assert.ok(getPreviewDiagnostics(entries, entries[0]).some((message) => message.includes("not bundled")));
+  assert.equal(getPreviewDiagnostics(entries, entries[0], { bundled: true }).some((message) => message.includes("not bundled")), false);
+});
+
 test("preview reports undeclared and invalid browser package dependencies", () => {
   const entries = [
     { path: "index.html", kind: "file", content: '<html><head></head><body><script type="module" src="./main.js"></script></body></html>' },

@@ -21,8 +21,12 @@ export function registerApplicationEvents({
     const consoleTab = event.target.closest("[data-console-tab]")?.dataset.consoleTab;
     if (consoleTab) {
       $("#console-output").hidden = consoleTab !== "output";
+      $("#terminal-view").hidden = consoleTab !== "terminal";
       $("#problems-output").hidden = consoleTab !== "problems";
+      $("#debug-output").hidden = consoleTab !== "debug";
+      $(".stdin-panel").hidden = consoleTab === "terminal";
       $$(`[data-console-tab]`).forEach((button) => button.classList.toggle("active", button.dataset.consoleTab === consoleTab));
+      if (consoleTab === "terminal") actions['open-terminal']?.();
     }
   });
 
@@ -65,6 +69,10 @@ export function registerApplicationEvents({
   ["search-query", "search-replace", "search-case", "search-word"].forEach((id) => {
     const field = $(`#${id}`);
     field?.addEventListener(field.type === "checkbox" ? "change" : "input", renderSearchResults);
+  });
+  $("#terminal-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    actions["terminal-command"]?.();
   });
   $("#command-query").addEventListener("input", () => { state.commandSelection = 0; renderCommandList(); });
   $("#command-query").addEventListener("keydown", (event) => {

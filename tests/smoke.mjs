@@ -3,7 +3,6 @@ import { readFile, access } from "node:fs/promises";
 
 const index = await readFile("index.html", "utf8");
 const app = await readFile("src/main.js", "utf8");
-const css = await readFile("styles.css", "utf8");
 const readme = await readFile("README.md", "utf8");
 const serviceWorker = await readFile("public/sw.js", "utf8");
 const manifest = await readFile("public/manifest.webmanifest", "utf8");
@@ -17,6 +16,7 @@ const fileTree = await readFile("src/ui/file-tree.js", "utf8");
 const runtimeSettings = await readFile("src/settings/runtime-settings.js", "utf8");
 const terminal = await readFile("src/terminal/console-view.js", "utf8");
 const runController = await readFile("src/runtime/run-controller.js", "utf8");
+const runtimeOrchestrator = await readFile("src/runtime/runtime-orchestrator.js", "utf8");
 
 assert.match(index, /id="file-tree"/);
 assert.match(index, /id="file-context-menu"/);
@@ -47,7 +47,9 @@ assert.match(app, /renderSourceChanges/);
 assert.match(app, /openCommandPalette/);
 assert.match(app, /setSidebarView/);
 assert.match(app, /entriesFromZipFile/);
-assert.match(app, /transpileTypeScript/);
+assert.match(app, /createRuntimeOrchestrator/);
+assert.match(runtimeOrchestrator, /transpileTypeScript/);
+assert.match(runtimeOrchestrator, /runPython/);
 assert.match(preview, /inlineWorkspaceAssets/);
 assert.match(importer, /MAX_IMPORTED_ARCHIVE/);
 assert.match(exporter, /confirmDelete/);
@@ -58,7 +60,7 @@ assert.match(terminal, /class ConsoleView/);
 assert.match(app, /serviceWorker/);
 assert.doesNotMatch(index, /Search \(coming soon\)/);
 assert.match(readme, /GitHub Pages/);
-assert.match(readme, /multi-project manager/i);
+assert.match(readme, /multiple projects/i);
 assert.match(serviceWorker, /APP_CACHE/);
 assert.match(serviceWorker, /precache-manifest\.json/);
 assert.match(serviceWorker, /RUNTIME_CACHE/);
@@ -82,6 +84,7 @@ for (const path of [
   "src/settings/runtime-settings.js",
   "src/terminal/console-view.js",
   "src/runtime/run-controller.js",
+  "src/runtime/runtime-orchestrator.js",
   "src/ui/dialog-manager.js",
   "src/workspace/project-templates.js",
   "src/workspace/browser-dependencies.js",

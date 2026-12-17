@@ -224,6 +224,7 @@ function decodeGitContent(bytes) {
   try {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     const sample = text.slice(0, 4096);
+    // eslint-disable-next-line no-control-regex -- raw Git blobs use control bytes to distinguish binary content
     const controls = [...sample].filter((character) => /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(character)).length;
     return controls > Math.max(1, sample.length * 0.02) ? bytes.slice() : text;
   }

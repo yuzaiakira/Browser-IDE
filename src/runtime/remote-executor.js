@@ -96,9 +96,9 @@ export async function executeRemote(entry, target, { endpoint, stdin, signal, fi
         : Number.isFinite(compileCode) && compileCode !== 0 ? compileCode : 0;
     return { output, exitCode };
   } catch (error) {
-    if (timedOut) throw new Error(`Remote execution timed out after ${Math.ceil(timeoutMs / 1000)} seconds.`);
+    if (timedOut) throw new Error(`Remote execution timed out after ${Math.ceil(timeoutMs / 1000)} seconds.`, { cause: error });
     if (signal?.aborted) throw new DOMException("Remote execution was canceled.", "AbortError");
-    if (error instanceof TypeError) throw new Error(`Could not reach the configured executor: ${error.message}`);
+    if (error instanceof TypeError) throw new Error(`Could not reach the configured executor: ${error.message}`, { cause: error });
     throw error;
   } finally {
     clearTimeout(timeout);

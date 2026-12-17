@@ -1,10 +1,12 @@
 import { fromBase64, toBase64 } from "../shared/files.js";
 
 const DB_NAME = "browser-ide-store";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const PROJECT_PREFIX = "browser-ide-project:";
 const LAST_PROJECT_KEY = "browser-ide-last-project";
 const BACKUP_PREFIX = "browser-ide-backup:";
+const RECOVERY_PREFIX = "browser-ide-recovery:";
+const WORKSPACE_STATE_PREFIX = "browser-ide-workspace-state:";
 const BACKUP_LIMIT = 2 * 1024 * 1024;
 
 function serializeProject(project) {
@@ -33,6 +35,7 @@ function openDatabase(indexedDB) {
       const db = request.result;
       if (!db.objectStoreNames.contains("projects")) db.createObjectStore("projects", { keyPath: "id" });
       if (!db.objectStoreNames.contains("settings")) db.createObjectStore("settings", { keyPath: "key" });
+      if (!db.objectStoreNames.contains("recovery")) db.createObjectStore("recovery", { keyPath: "key" });
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error || new Error("Could not open the project database."));
@@ -118,6 +121,28 @@ function localStorageProjects(storage) {
   }
 }
 
+function localStorageRecoveries(storage) {
+  if (!storage) return [];
+  try {
+    const records = [];
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (!key?.startsWith(RECOVERY_PREFIX)) continue;
+      const raw = storage.getItem(key);
+      if (!raw) continue;
+      try {
+        const record = parseProject(raw);
+        if (typeof record.key === "string" && typeof record.projectId === "string" && record.project?.id === record.projectId) records.push(record);
+      } catch {
+        // Keep corrupt recovery records untouched so they can be inspected or restored manually.
+      }
+    }
+    return records;
+  } catch {
+    return [];
+  }
+}
+
 export function createProjectStore(options = {}) {
   const indexedDB = options.indexedDB === undefined ? globalThis.indexedDB : options.indexedDB;
   let storage = options.storage;
@@ -130,6 +155,7 @@ export function createProjectStore(options = {}) {
   }
   let databasePromise;
   const database = () => (databasePromise ||= openDatabase(indexedDB));
+  const workspaceStateKey = (projectId) => `${WORKSPACE_STATE_PREFIX}${projectId}`;
 
   return {
     async put(project) {
@@ -138,11 +164,11 @@ export function createProjectStore(options = {}) {
         await transact(database(), "projects", "readwrite", (store) => store.put(project));
       } catch (databaseError) {
         try {
-          if (!storage) throw new Error("Browser storage is unavailable.");
+          if (!storage) throw new Error("Browser storage is unavailable.", { cause: databaseError });
           serialized = serializeProject(project);
           storage.setItem(`${PROJECT_PREFIX}${project.id}`, serialized);
         } catch (storageError) {
-          throw new Error(`Could not save this project locally. ${storageError.message || databaseError.message}`);
+          throw new Error(`Could not save this project locally. ${storageError.message || databaseError.message}`, { cause: storageError });
         }
       }
       try {
@@ -161,7 +187,7 @@ export function createProjectStore(options = {}) {
       } catch (databaseError) {
         if (databaseError?.code === "PROJECT_CONFLICT") throw databaseError;
         try {
-          if (!storage) throw new Error("Browser storage is unavailable.");
+          if (!storage) throw new Error("Browser storage is unavailable.", { cause: databaseError });
           const raw = storage.getItem(`${PROJECT_PREFIX}${project.id}`) || storage.getItem(`${BACKUP_PREFIX}${project.id}`);
           let actual = null;
           if (raw) {
@@ -178,7 +204,7 @@ export function createProjectStore(options = {}) {
           storage.setItem(`${PROJECT_PREFIX}${project.id}`, serialized);
         } catch (storageError) {
           if (storageError?.code === "PROJECT_CONFLICT") throw storageError;
-          throw new Error(`Could not save this project locally. ${storageError.message || databaseError.message}`);
+          throw new Error(`Could not save this project locally. ${storageError.message || databaseError.message}`, { cause: storageError });
         }
       }
       try {
@@ -191,7 +217,7 @@ export function createProjectStore(options = {}) {
     },
 
     async list() {
-      let databaseProjects = [];
+      let databaseProjects;
       try {
         databaseProjects = await transact(database(), "projects", "readonly", (store) => store.getAll());
       } catch {
@@ -221,6 +247,95 @@ export function createProjectStore(options = {}) {
       }
     },
 
+    async saveRecoverySnapshot(snapshot) {
+      if (!snapshot?.key || !snapshot?.projectId || snapshot.project?.id !== snapshot.projectId) {
+        throw new Error("A recovery snapshot must identify its project and recovery key.");
+      }
+      let serialized;
+      try { serialized = serializeProject(snapshot); }
+      catch (error) { throw new Error(`Could not prepare workspace recovery data. ${error.message || error}`, { cause: error }); }
+
+      let localWritten = false;
+      if (serialized.length <= BACKUP_LIMIT) {
+        try {
+          storage?.setItem(`${RECOVERY_PREFIX}${snapshot.key}`, serialized);
+          localWritten = Boolean(storage);
+        } catch { /* IndexedDB is the primary store for large recovery snapshots. */ }
+      }
+
+      let databaseError;
+      try {
+        await transact(database(), "recovery", "readwrite", (store) => store.put(snapshot));
+      } catch (error) {
+        databaseError = error;
+      }
+      if (databaseError && !localWritten) {
+        const reason = !storage
+          ? "Browser storage is unavailable."
+          : serialized.length > BACKUP_LIMIT
+            ? "This recovery snapshot is too large for the browser storage fallback."
+            : databaseError.message;
+        throw new Error(`Could not preserve these unsaved changes. ${reason}`, { cause: databaseError });
+      }
+    },
+
+    async listRecoverySnapshots(projectId = null) {
+      let databaseRecords = [];
+      try { databaseRecords = await transact(database(), "recovery", "readonly", (store) => store.getAll()); }
+      catch { /* Continue with localStorage recovery copies. */ }
+      const merged = new Map(databaseRecords.filter((record) => record?.key).map((record) => [record.key, record]));
+      for (const record of localStorageRecoveries(storage)) {
+        const existing = merged.get(record.key);
+        if (!existing || Number(record.revision || 0) > Number(existing.revision || 0)) merged.set(record.key, record);
+      }
+      return [...merged.values()]
+        .filter((record) => !projectId || record.projectId === projectId)
+        .sort((left, right) => Number(right.capturedAt || 0) - Number(left.capturedAt || 0));
+    },
+
+    async clearRecoverySnapshot(key) {
+      if (!key) return;
+      let databaseError;
+      try { await transact(database(), "recovery", "readwrite", (store) => store.delete(key)); }
+      catch (error) { databaseError = error; }
+      try { storage?.removeItem(`${RECOVERY_PREFIX}${key}`); }
+      catch (storageError) {
+        if (databaseError) throw new Error(`Could not clear the recovered workspace journal. ${storageError.message || databaseError.message}`, { cause: storageError });
+      }
+      if (databaseError && !storage) throw new Error(`Could not clear the recovered workspace journal. ${databaseError.message || databaseError}`, { cause: databaseError });
+    },
+
+    async loadWorkspaceState(projectId) {
+      if (!projectId) return null;
+      let databaseRecord = null;
+      try { databaseRecord = await transact(database(), "settings", "readonly", (store) => store.get(workspaceStateKey(projectId))); }
+      catch { /* Continue with the local fallback. */ }
+      let localRecord = null;
+      try {
+        const raw = storage?.getItem(workspaceStateKey(projectId));
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.projectId === projectId && parsed.value && typeof parsed.value === "object") localRecord = parsed;
+        }
+      } catch { /* Keep malformed state untouched and use the IndexedDB copy. */ }
+      const record = Number(localRecord?.updatedAt || 0) > Number(databaseRecord?.updatedAt || 0) ? localRecord : databaseRecord;
+      return record?.value && typeof record.value === "object" ? record.value : null;
+    },
+
+    async saveWorkspaceState(projectId, value) {
+      if (!projectId || !value || typeof value !== "object") throw new Error("Workspace state must identify a project and contain an object.");
+      const record = { key: workspaceStateKey(projectId), projectId, updatedAt: Date.now(), value };
+      let localWritten = false;
+      try {
+        storage?.setItem(record.key, JSON.stringify(record));
+        localWritten = Boolean(storage);
+      } catch { /* IndexedDB is the primary store for larger editor histories. */ }
+      let databaseError;
+      try { await transact(database(), "settings", "readwrite", (store) => store.put(record)); }
+      catch (error) { databaseError = error; }
+      if (databaseError && !localWritten) throw new Error(`Could not save workspace and editor state. ${databaseError.message || databaseError}`, { cause: databaseError });
+    },
+
     async delete(id) {
       let databaseError;
       try {
@@ -228,11 +343,14 @@ export function createProjectStore(options = {}) {
       } catch (error) {
         databaseError = error;
       }
+      try { await transact(database(), "settings", "readwrite", (store) => store.delete(workspaceStateKey(id))); }
+      catch { /* The project removal remains authoritative if UI state cleanup fails. */ }
       try {
         storage?.removeItem(`${PROJECT_PREFIX}${id}`);
         storage?.removeItem(`${BACKUP_PREFIX}${id}`);
+        storage?.removeItem(workspaceStateKey(id));
       } catch (storageError) {
-        if (databaseError) throw new Error(`Could not delete the saved project. ${storageError.message || databaseError.message}`);
+        if (databaseError) throw new Error(`Could not delete the saved project. ${storageError.message || databaseError.message}`, { cause: storageError });
       }
     },
 

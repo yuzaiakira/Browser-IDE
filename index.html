@@ -96,7 +96,14 @@
               <label class="search-field"><span>Replace with</span><input id="search-replace" type="text" autocomplete="off" spellcheck="false" placeholder="Optional replacement" /></label>
               <div class="search-options"><label><input id="search-case" type="checkbox" /> Match case</label><label><input id="search-word" type="checkbox" /> Whole word</label></div>
               <button class="outline-button full" data-action="replace-search">Replace all matches</button>
+              <button id="undo-workspace-replace" class="outline-button full" data-action="undo-workspace-replace" hidden>Undo last replacement</button>
+              <section id="replace-preview" class="replace-preview" aria-live="polite" hidden>
+                <strong id="replace-preview-count"></strong>
+                <div id="replace-preview-list" class="replace-preview-list"></div>
+                <div class="replace-preview-actions"><button class="outline-button" data-action="cancel-search-replace">Cancel</button><button class="outline-button" data-action="apply-search-replace">Apply</button></div>
+              </section>
             </div>
+            <div id="search-summary" class="search-summary" role="status" aria-live="polite"></div>
             <div id="search-results" class="search-results"><div class="sidebar-empty">Type a search query to scan this workspace.</div></div>
           </div>
 
@@ -107,6 +114,16 @@
             </div>
             <div class="source-summary"><span class="eyebrow">Session view</span><p>Compare this session with the last clean snapshot. Browser saves remain automatic.</p><button class="outline-button full" data-action="mark-clean">Mark all clean</button></div>
             <div id="source-list" class="source-list"></div>
+            <section class="package-panel" aria-label="Browser package management">
+              <div class="git-heading"><strong>Browser packages</strong></div>
+              <p class="git-description">Add exact versions. Builds resolve declared npm packages through esm.sh; the first build needs network access.</p>
+              <label class="git-input"><span>Package name</span><input id="package-name" type="text" autocomplete="off" placeholder="@scope/package" /></label>
+              <label class="git-input"><span>Exact version</span><input id="package-version" type="text" inputmode="decimal" autocomplete="off" placeholder="1.2.3" /></label>
+              <button class="outline-button full" data-action="add-package">Add dependency</button>
+              <div id="package-dependencies" class="package-dependencies"></div>
+              <button class="link-button" data-action="clear-dependency-cache">Clear cached browser packages</button>
+              <div id="package-output" class="git-output" role="status" aria-live="polite"></div>
+            </section>
             <section class="git-panel" aria-label="Local Git repository">
               <div class="git-heading"><strong>Local Git</strong><button class="link-button" data-action="git-refresh">Refresh</button></div>
               <p class="git-description">Repository data stays in this browser. Remote synchronization is not configured.</p>
@@ -135,6 +152,7 @@
             <div class="editor-actions">
               <span id="dirty-indicator" class="dirty-indicator" hidden>Unsaved</span>
               <button class="toolbar-button" data-action="format-file" title="Format the active file">⌘ Format</button>
+              <button class="toolbar-button" data-action="debug-start" title="Debug supported JavaScript in an isolated interpreter">Debug</button>
               <button class="run-button" data-action="run" title="Run the active file">▶ <span id="run-label">Run</span></button>
             </div>
           </div>
@@ -157,8 +175,10 @@
           <section class="console-panel" id="console-panel" aria-label="Console">
             <div class="panel-heading">
               <div class="panel-tabs">
-                <button class="panel-tab active" data-console-tab="output">Terminal</button>
+                <button class="panel-tab active" data-console-tab="output">Output</button>
+                <button class="panel-tab" data-console-tab="terminal">Shell</button>
                 <button class="panel-tab" data-console-tab="problems">Problems <span id="problem-count" class="count-badge" hidden>0</span></button>
+                <button class="panel-tab" data-console-tab="debug">Debug</button>
               </div>
               <div class="panel-actions">
                 <span id="runtime-label" class="runtime-label">Idle</span>
@@ -175,9 +195,31 @@
               <div id="console-output" class="console-output" aria-live="polite">
                 <div class="console-welcome"><span class="console-prompt">›</span> Run a file to open its terminal output here.</div>
               </div>
+              <section id="terminal-view" class="terminal-view" aria-label="Workspace virtual shell" hidden>
+                <div id="terminal-history" class="terminal-history" role="log" aria-live="polite"></div>
+                <form id="terminal-form" class="terminal-form">
+                  <span id="terminal-prompt" class="terminal-prompt">/ $</span>
+                  <input id="terminal-input" type="text" autocomplete="off" spellcheck="false" aria-label="Virtual shell command" placeholder="Type a workspace command" />
+                </form>
+                <p class="terminal-note">Virtual workspace shell · commands run only against files in this project.</p>
+              </section>
               <div id="problems-output" class="problems-output" hidden>
-                <div class="console-welcome"><span class="console-prompt">✓</span> No problems detected.</div>
+                <div id="editor-problems" aria-label="Source diagnostics"></div>
+                <div id="runtime-problems"><div class="console-welcome"><span class="console-prompt">✓</span> No problems detected.</div></div>
               </div>
+              <section id="debug-output" class="debug-output" aria-label="JavaScript debugger" hidden>
+                <div class="debug-toolbar" role="group" aria-label="Debugger controls">
+                  <button class="outline-button" data-action="debug-pause" disabled>Pause</button>
+                  <button class="outline-button" data-action="debug-resume" disabled>Resume</button>
+                  <button class="outline-button" data-action="debug-step-over" disabled>Step over</button>
+                  <button class="outline-button" data-action="debug-step-into" disabled>Step into</button>
+                  <button class="outline-button" data-action="debug-step-out" disabled>Step out</button>
+                  <button class="outline-button" data-action="debug-stop" disabled>Stop</button>
+                </div>
+                <p id="debug-location" role="status">Debug an ES5 JavaScript file to inspect execution.</p>
+                <div class="debug-columns"><section><h3>Call stack</h3><ol id="debug-call-stack"></ol></section><section><h3>Variables</h3><dl id="debug-variables"></dl></section></div>
+                <p class="debug-limit">Debugger scope: ECMAScript 5 syntax, isolated from the preview and workspace APIs.</p>
+              </section>
             </div>
           </section>
         </section>
@@ -193,7 +235,7 @@
 
           <div id="preview-view" class="right-view">
             <div class="preview-toolbar">
-              <span class="preview-address"><i></i> browser-preview / local</span>
+              <span id="preview-address" class="preview-address"><i></i> browser-preview / local</span>
               <button class="icon-button small" data-action="refresh-preview" title="Refresh preview">↻</button>
             </div>
             <div class="preview-frame-wrap">
@@ -240,6 +282,17 @@
     </div>
 
     <div id="modal-backdrop" class="modal-backdrop" hidden>
+      <section id="new-project-modal" class="modal new-project-modal" role="dialog" aria-modal="true" aria-labelledby="new-project-title" hidden>
+        <div class="modal-heading"><div><span class="eyebrow">Local workspace</span><h2 id="new-project-title">Create a project</h2></div><button class="icon-button" data-action="close-modal" aria-label="Close project template chooser">×</button></div>
+        <div class="settings-grid">
+          <label class="setting-row" for="new-project-name"><span><strong>Project name</strong><small>Saved in this browser.</small></span><input id="new-project-name" type="text" maxlength="120" autocomplete="off" /></label>
+          <label class="setting-row" for="project-template"><span><strong>Starter template</strong><small>Choose the language or web framework.</small></span><select id="project-template">
+            <option value="empty">Empty workspace</option><option value="html">HTML, CSS, and JavaScript</option><option value="javascript">JavaScript</option><option value="typescript">TypeScript</option><option value="python">Python</option><option value="c">C · remote executor</option><option value="cpp">C++ · remote executor</option><option value="java">Java · remote executor</option><option value="go">Go · remote executor</option><option value="rust">Rust · remote executor</option><option value="react">React</option><option value="vue">Vue</option>
+          </select></label>
+          <p id="project-template-description" class="template-description" role="status" aria-live="polite"></p>
+        </div>
+        <div class="modal-footer"><button class="outline-button" data-action="close-modal">Cancel</button><button class="outline-button" data-action="create-project-template">Create project</button></div>
+      </section>
       <section id="projects-modal" class="modal projects-modal" role="dialog" aria-modal="true" aria-labelledby="projects-title" hidden>
         <div class="modal-heading"><div><span class="eyebrow">Local workspace</span><h2 id="projects-title">Your projects</h2></div><button class="icon-button" data-action="close-modal">×</button></div>
         <div id="project-list" class="project-list"><div class="project-list-loading">Loading saved projects…</div></div>
@@ -248,11 +301,35 @@
       <section id="settings-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
         <div class="modal-heading"><div><span class="eyebrow">Browser IDE</span><h2 id="settings-title">Settings</h2></div><button class="icon-button" data-action="close-modal">×</button></div>
         <div class="settings-grid">
-          <div class="setting-row"><div><strong>Local persistence</strong><p>IndexedDB keeps projects available after a browser restart.</p></div><span class="setting-state good">Enabled</span></div>
-          <div class="setting-row"><div><strong>Editor theme</strong><p>Dark workspace theme with language-aware highlighting.</p></div><span class="setting-state">Graphite</span></div>
+          <label class="setting-row" for="editor-theme"><span><strong>Editor theme</strong><small>Choose the editor color scheme.</small></span><select id="editor-theme"><option value="dark">Dark</option><option value="light">Light</option></select></label>
+          <label class="setting-row" for="editor-font"><span><strong>Editor font</strong><small>Uses fonts available on this device.</small></span><select id="editor-font"><option value="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace">System monospace</option><option value="Consolas, Menlo, monospace">Consolas</option><option value="Monaco, Menlo, monospace">Monaco</option><option value="monospace">Monospace</option></select></label>
+          <label class="setting-row" for="editor-font-size"><span><strong>Font size</strong><small>11 to 22 pixels.</small></span><input id="editor-font-size" type="number" min="11" max="22" step="1" /></label>
+          <label class="setting-row" for="editor-tab-size"><span><strong>Tab size</strong><small>Spaces per indentation level.</small></span><select id="editor-tab-size"><option value="2">2 spaces</option><option value="4">4 spaces</option><option value="8">8 spaces</option></select></label>
+          <label class="setting-row" for="editor-indentation"><span><strong>Indentation</strong><small>Choose tabs or spaces.</small></span><select id="editor-indentation"><option value="spaces">Spaces</option><option value="tabs">Tabs</option></select></label>
+          <label class="setting-row" for="editor-word-wrap"><span><strong>Word wrap</strong><small>Wrap long editor lines.</small></span><input id="editor-word-wrap" type="checkbox" /></label>
+          <label class="setting-row" for="editor-line-numbers"><span><strong>Line numbers</strong><small>Show line numbers in the editor.</small></span><input id="editor-line-numbers" type="checkbox" /></label>
+          <label class="setting-row" for="editor-autosave-delay"><span><strong>Autosave delay</strong><small>Wait after typing before saving locally.</small></span><select id="editor-autosave-delay"><option value="300">300 ms</option><option value="550">550 ms</option><option value="1000">1 second</option><option value="2000">2 seconds</option></select></label>
+          <label class="setting-row" for="editor-format-on-save"><span><strong>Format on save</strong><small>Format supported source files with the local formatter.</small></span><input id="editor-format-on-save" type="checkbox" /></label>
+          <label class="setting-row" for="editor-print-width"><span><strong>Formatter line width</strong><small>Preferred wrapping width for supported languages.</small></span><select id="editor-print-width"><option value="80">80 columns</option><option value="100">100 columns</option><option value="120">120 columns</option></select></label>
+          <label class="setting-row" for="editor-single-quote"><span><strong>Single quotes</strong><small>Prefer single quotes in JavaScript and TypeScript.</small></span><input id="editor-single-quote" type="checkbox" /></label>
+          <label class="setting-row" for="workspace-editor-settings"><span><strong>Workspace-specific</strong><small>Save these editor choices with this project.</small></span><input id="workspace-editor-settings" type="checkbox" /></label>
+          <div class="setting-row"><div><strong>Local persistence</strong><p>Projects, editor history, selection, and scroll positions stay in this browser.</p></div><span class="setting-state good">Enabled</span></div>
           <div class="setting-row"><div><strong>Remote execution</strong><p>Used only for languages that cannot run in the browser.</p></div><button class="link-button" data-action="open-runtime">Configure</button></div>
         </div>
-        <div class="modal-footer"><button class="outline-button" data-action="close-modal">Done</button></div>
+        <div class="modal-footer"><button class="outline-button" data-action="editor-settings-reset">Restore defaults</button><button class="outline-button" data-action="save-editor-settings">Apply settings</button><button class="outline-button" data-action="close-modal">Done</button></div>
+      </section>
+      <section id="recovery-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="recovery-title" hidden>
+        <div class="modal-heading"><div><span class="eyebrow">Local recovery</span><h2 id="recovery-title">Unsaved workspace changes</h2></div></div>
+        <div class="settings-grid recovery-copy">
+          <strong id="recovery-project-name"></strong>
+          <p id="recovery-details"></p>
+          <p class="recovery-warning">Recovery data stays in this browser. You can restore it over the saved project only if that project has not changed; otherwise save it as a separate project.</p>
+        </div>
+        <div class="modal-footer recovery-actions">
+          <button class="outline-button" data-action="recovery-restore">Restore changes</button>
+          <button class="outline-button" data-action="recovery-copy">Recover as project</button>
+          <button class="outline-button" data-action="recovery-dismiss">Keep saved version</button>
+        </div>
       </section>
       <section id="help-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="help-title" hidden>
         <div class="modal-heading"><div><span class="eyebrow">Quick reference</span><h2 id="help-title">Keyboard shortcuts</h2></div><button class="icon-button" data-action="close-modal">×</button></div>

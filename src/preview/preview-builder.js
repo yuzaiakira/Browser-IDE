@@ -59,6 +59,7 @@ function inlineHtmlSvgAssets(html, entries, basePath) {
 }
 
 function inlineWorkspaceAssets(html, entries, basePath) {
+  if (typeof DOMParser !== "undefined") return inlineWorkspaceAssetsWithDom(html, entries, basePath);
   html = html.replace(/<link\b[^>]*\bhref=["']([^"']+)["'][^>]*>/gi, (tag, reference) => {
     if (!/\bstylesheet\b/i.test(tag)) return tag;
     const entry = findReference(entries, reference, basePath);
@@ -74,6 +75,40 @@ function inlineWorkspaceAssets(html, entries, basePath) {
     return `<script${moduleType} data-browser-ide-source="${escapeAttribute(entry.path)}">${safeScript}</script>`;
   });
   return inlineHtmlSvgAssets(html, entries, basePath);
+}
+
+function inlineWorkspaceAssetsWithDom(html, entries, basePath) {
+  const documentObject = new DOMParser().parseFromString(html, "text/html");
+  for (const link of documentObject.querySelectorAll('link[rel~="stylesheet"][href]')) {
+    const entry = findReference(entries, link.getAttribute("href"), basePath);
+    if (!entry || !isFile(entry)) continue;
+    const style = documentObject.createElement("style");
+    style.dataset.browserIdeSource = entry.path;
+    style.textContent = inlineCssSvgAssets(String(entry.content || ""), entries, entry.path).replace(/<\/style/gi, "<\\/style");
+    link.replaceWith(style);
+  }
+  for (const script of documentObject.querySelectorAll("script[src]")) {
+    const entry = findReference(entries, script.getAttribute("src"), basePath);
+    if (!entry || !isFile(entry)) continue;
+    const type = script.getAttribute("type");
+    const safeScript = String(entry.content || "").replace(/<\/script/gi, "<\\/script");
+    script.removeAttribute("src");
+    script.removeAttribute("integrity");
+    script.dataset.browserIdeSource = entry.path;
+    script.textContent = safeScript;
+    if (type) script.setAttribute("type", type);
+  }
+  for (const element of documentObject.querySelectorAll("img[src],source[src],image[href],object[data]")) {
+    for (const name of ["src", "href", "data"]) {
+      const reference = element.getAttribute(name);
+      if (!reference || isExternalReference(reference)) continue;
+      const entry = findReference(entries, reference, basePath);
+      const value = entry && assetDataUrl(entry);
+      if (value) element.setAttribute(name, value);
+    }
+  }
+  const doctype = documentObject.doctype ? `<!doctype ${documentObject.doctype.name}>` : "<!doctype html>";
+  return `${doctype}${documentObject.documentElement.outerHTML}`;
 }
 
 function addWorkspaceImportMap(html, entries) {
@@ -99,7 +134,7 @@ function previewPage(entries, activeEntry) {
   return ["html", "htm"].includes(activeLanguage) ? activeEntry : index;
 }
 
-export function getPreviewDiagnostics(entries, activeEntry = null) {
+export function getPreviewDiagnostics(entries, activeEntry = null, { bundled = false } = {}) {
   const page = previewPage(entries, activeEntry);
   const html = page?.content || "";
   const diagnostics = new Set();
@@ -144,7 +179,7 @@ export function getPreviewDiagnostics(entries, activeEntry = null) {
 
   if (activeEntry && ["js", "mjs", "jsx", "ts", "tsx"].includes(extension(activeEntry.path))) scriptFiles.set(activeEntry.path, activeEntry);
   for (const script of scriptFiles.values()) {
-    if (/\bimport\s*(?:[^'";]*?\s+from\s*)?["']\.\.?\//.test(script.content)) {
+    if (!bundled && /\bimport\s*(?:[^'";]*?\s+from\s*)?["']\.\.?\//.test(script.content)) {
       diagnostics.add("Local JavaScript module imports are not bundled in the preview yet; their imports may fail.");
       break;
     }
@@ -160,7 +195,7 @@ export function getPreviewDiagnostics(entries, activeEntry = null) {
   return [...diagnostics];
 }
 
-export function buildPreviewDocument(entries, activeEntry = null) {
+export function buildPreviewDocument(entries, activeEntry = null, bundledOutput = null, bridgeNonce = "") {
   const workspaceFile = (...names) => names.map((name) => entries.find((entry) => entry.path === name && isFile(entry))).find(Boolean);
   const activeLanguage = activeEntry ? extension(activeEntry.path) : "";
   const index = workspaceFile("index.html", "src/index.html");
@@ -185,8 +220,31 @@ export function buildPreviewDocument(entries, activeEntry = null) {
     const safeScript = jsFile.content.replace(/<\/script/gi, "<\\/script");
     html = html.replace(/<\/body>/i, `<script type="module" data-browser-ide-source="${escapeAttribute(jsFile.path)}">${safeScript}</script></body>`);
   }
-  html = addWorkspaceImportMap(html, entries);
+  if (!bundledOutput?.javascript) html = addWorkspaceImportMap(html, entries);
+  html = addPreviewSecurityBoundary(html, bridgeNonce, { allowRemoteModules: !bundledOutput?.javascript });
+  if (bundledOutput?.javascript) html = injectBundledOutput(html, bundledOutput);
   return html;
+}
+
+function addPreviewSecurityBoundary(html, bridgeNonce, { allowRemoteModules = false } = {}) {
+  const scriptSources = ["'unsafe-inline'", ...(allowRemoteModules ? ["https://esm.sh", "https://cdn.esm.sh"] : [])].join(" ");
+  const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${scriptSources}; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">`;
+  const nonce = JSON.stringify(String(bridgeNonce || ""));
+  const bridge = `<script>(function(){const nonce=${nonce};const send=(type,message)=>parent.postMessage({source:"browser-ide-preview",nonce,type,message:String(message)},"*");for(const level of ["log","info","warn","error"]){const original=console[level];console[level]=(...args)=>{send(level,args.map(value=>value instanceof Error?(value.stack||value.message):String(value)).join(" "));original.apply(console,args)}}addEventListener("error",event=>send("error",event.error?.stack||event.message));addEventListener("unhandledrejection",event=>send("error",event.reason?.stack||event.reason));addEventListener("securitypolicyviolation",event=>send("warn","Preview blocked "+(event.blockedURI||event.violatedDirective)+" by its network policy"));addEventListener("load",()=>send("ready",document.title||"Preview"),{once:true})})();</script>`;
+  const head = /<head\b[^>]*>/i;
+  if (head.test(html)) return html.replace(head, (value) => `${value}${policy}${bridge}`);
+  if (/<html\b[^>]*>/i.test(html)) return html.replace(/<html\b[^>]*>/i, (value) => `${value}<head>${policy}${bridge}</head>`);
+  return `<!doctype html><html><head>${policy}${bridge}</head><body>${html}</body></html>`;
+}
+
+function injectBundledOutput(html, output) {
+  html = html.replace(/<script\b[^>]*\bdata-browser-ide-source=["'][^"']+["'][^>]*>[\s\S]*?<\/script\s*>/gi, "");
+  const style = output.css ? `<style data-browser-ide-build>${String(output.css).replace(/<\/style/gi, "<\\/style")}</style>` : "";
+  const script = `<script data-browser-ide-build>${String(output.javascript).replace(/<\/script/gi, "<\\/script")}</script>`;
+  if (/<\/head\s*>/i.test(html)) html = html.replace(/<\/head\s*>/i, `${style}</head>`);
+  const bodyEnd = html.toLowerCase().lastIndexOf("</body");
+  if (bodyEnd >= 0) return `${html.slice(0, bodyEnd)}${script}${html.slice(bodyEnd)}`;
+  return `${html}${style}${script}`;
 }
 
 function diagnosticsOfPackages(entries) {

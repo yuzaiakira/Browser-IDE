@@ -25,6 +25,7 @@ export function validateWorkspacePath(value) {
   const parts = rawParts.filter((part) => part && part !== ".");
   if (!parts.length) throw new TypeError("Path cannot be empty.");
   if (parts.length > 64) throw new TypeError("Path cannot be nested more than 64 folders deep.");
+  // eslint-disable-next-line no-control-regex -- virtual paths reject ASCII controls
   if (parts.some((part) => part.length > 255 || /[\u0001-\u001f\u007f]/.test(part))) {
     throw new TypeError("Path contains a segment that is too long or contains a control character.");
   }
