@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerApplicationEvents } from "../src/ui/app-events.js";
+import { DEFAULT_KEYBOARD_SHORTCUTS } from "../src/settings/keyboard-shortcuts.js";
 
 function makeEvents() {
   const nodes = new Map();
@@ -25,7 +26,7 @@ function makeEvents() {
     addEventListener(name, callback) { this.listeners.set(name, callback); }
   };
   const calls = [];
-  const state = { settings: { runtimeEndpoint: "local", runtimeLanguage: "auto", runtimeVersion: "*" }, commandSelection: 0, dirty: false, projectConflict: false, currentPath: null, project: null, draggedPath: null };
+  const state = { settings: { runtimeEndpoint: "local", runtimeLanguage: "auto", runtimeVersion: "*" }, keyboardShortcuts: { ...DEFAULT_KEYBOARD_SHORTCUTS }, commandSelection: 0, dirty: false, projectConflict: false, currentPath: null, project: null, draggedPath: null };
   registerApplicationEvents({
     $: nodeFor,
     $$: () => [],
@@ -63,4 +64,11 @@ test("application event routing prevents unloading a dirty or conflicted workspa
   windowObject.listeners.get("beforeunload")(event);
   assert.equal(prevented, true);
   assert.equal(event.returnValue, "");
+});
+
+test("application event routing applies the persisted configurable shortcut", () => {
+  const { state, windowObject, calls } = makeEvents();
+  state.keyboardShortcuts.palette = "Mod+K";
+  windowObject.listeners.get("keydown")({ key: "k", ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, preventDefault() { this.prevented = true; } });
+  assert.deepEqual(calls, ["palette"]);
 });

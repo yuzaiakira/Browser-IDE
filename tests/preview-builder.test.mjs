@@ -86,6 +86,8 @@ test("preview bridge carries a per-build nonce and reports the loaded page title
   const html = buildPreviewDocument(entries, entries[0], null, "preview-token-42");
   assert.match(html, /nonce="preview-token-42"/);
   assert.match(html, /send\("ready",document\.title/);
+  assert.match(html, /send\("navigate",href\)/, "local preview links are routed through the parent workspace resolver");
+  assert.match(html, /event\.preventDefault\(\);send\("navigate",href\)/, "relative navigation does not leave the isolated preview frame");
 });
 
 test("bundled preview preserves framework runtime code containing HTML closing-tag text", () => {

@@ -1,28 +1,28 @@
 # Browser IDE Implementation Plan
 
-Updated 2026-12-17. This plan tracks the original 22 tasks and the remaining work, not a reduced acceptance scope. Existing VFS behavior (02) and documentation/release plumbing (22) remain complete. All other tasks have useful implementations, but each retains a concrete limitation in [the acceptance matrix](ACCEPTANCE_CRITERIA.md).
+Updated 2026-12-18. This plan tracks the original 22 tasks and their remaining acceptance gaps, not a reduced scope. Existing VFS behavior (02) remains complete. Task 22 closes after the final local commit/push evidence is recorded. Detailed requirement-level verification is in [the acceptance matrix](ACCEPTANCE_CRITERIA.md).
 
 ## Task order, dependencies and current acceptance
 
 | ID | Priority | Depends on | Current state and next acceptance |
 | --- | --- | --- | --- |
-| 01 Architecture | P0 | — | Partial. Keep extracting lifecycle/UI orchestration from the 2,225-line `main.js`; add tests at module boundaries without changing stored project shape. |
+| 01 Architecture | P0 | — | Partial. Preview, Python package, remote runtime and settings controllers now own tested responsibilities; extract remaining workspace/editor/Git/terminal/dialog orchestration from the 2,291-line `main.js`. |
 | 02 VFS | P0 | 01 path interface | Complete for the in-browser filesystem/explorer scope. Keep invariant and binary tests. |
-| 03 Storage/recovery | P0 | 02 | Partial. IndexedDB revision writes, corruption retention, recovery UI, two-tab conflict copy and crash recovery pass; localStorage fallback still cannot atomically coordinate tabs. |
-| 04 Import/export/filesystem | P0 | 02, 03 | Partial. Keep adapter and rollback tests; manually verify native chooser/permissions and add optimistic external-file conflict checks before overwrite. |
-| 05 Testing | P0 | 01–04 | Partial. Current unit, smoke, Chromium, Firefox, WebKitGTK, lint, audit and build checks pass; add coverage for remaining implemented edges and assistive technology. |
+| 03 Storage/recovery | P0 | 02 | Partial. IndexedDB revision writes, migration/recovery retention, UI, two-tab conflict copy and crash recovery pass; localStorage writes require Web Locks, otherwise fail safely. |
+| 04 Import/export/filesystem | P0 | 02, 03 | Partial. Hash baselines, external-change conflicts, explicit overwrite choices and rollback are implemented/tested; native chooser and host-permission acceptance remains manual. |
+| 05 Testing | P0 | 01–04 | Partial. 152 unit/integration tests, smoke, Chromium, Firefox, WebKitGTK, lint, audits and build pass; broader accessibility/assistive technology and full feature parity across browsers remain. |
 | 06 Editor | P1 | 01, 02 | Partial. Persistent snapshots/preferences, autocomplete and undo are implemented; validate complete keyboard and accessibility workflows and fill editor interaction gaps. |
 | 07 Search/navigation | P1 | 02, 06 | Partial. Search/replace, Quick Open, filters, counts and undo pass; add symbol index, go-to-definition and rename where supported. |
-| 08 Formatting/diagnostics | P1 | 06, 11 | Partial. Lazy Prettier, syntax diagnostics, gutter and Problems navigation work; add semantic TypeScript diagnostics and useful language-specific linting. |
-| 09 Web preview | P1 | 01, 02, 15 | Partial. DOMParser-based asset rewrite, local module bundling, Vue compile and isolated preview work; implement local multi-page navigation and preview viewport controls without relaxing isolation. |
-| 10 Settings | P1 | 06, 09, 11 | Partial. Editor/runtime settings persist and apply; add shortcut/preview preferences and verify each end-user option. |
-| 11 JS/TS runtime | P0 | 06, 08, 09 | Partial. Terminable JS worker, TS transpilation, browser bundler, local modules, JSX/TSX, stdin and cancellation work; semantic type checking and broader runtime/API behavior remain. |
-| 12 Python | P0 | 05, 11, 20 | Partial. Dedicated Pyodide worker, actual termination, multi-file import, supplied input and cached offline run pass; first load/package-install behavior remains network-dependent. |
-| 13 Remote runtime | P1 | 05, 14 | Partial. Real configurable HTTP adapter and consent pass against localhost fixtures; live provider, discovery/version capabilities and external CORS are not qualified. |
+| 08 Formatting/diagnostics | P1 | 06, 11 | Partial. Lazy Prettier, syntax diagnostics and worker-based multi-file TypeScript semantic diagnostics with clickable Problems locations pass; broader language-specific linting remains. |
+| 09 Web preview | P1 | 01, 02, 15 | Partial. Local multi-page navigation/history, responsive/custom viewports, bundling and Vue compile pass in Chromium; remaining query/hash and asset edge cases are recorded in the matrix. |
+| 10 Settings | P1 | 06, 09, 11 | Partial. Editor/runtime/preview settings and configurable conflict-checked keyboard shortcuts persist and apply; import/export and resizable layout controls remain. |
+| 11 JS/TS runtime | P0 | 06, 08, 09 | Partial. Terminable JS worker, worker-based TS transpilation/type checks, browser bundler, local modules, JSX/TSX, stdin and cancellation work; wider Node/API semantics remain. |
+| 12 Python | P0 | 05, 11, 20 | Partial. Dedicated terminable Pyodide worker, multi-file imports, supplied input, cached offline base runtime, package catalog and persisted Pyodide/micropip requirements pass; first download remains network-dependent. |
+| 13 Remote runtime | P1 | 05, 14 | Partial. Real configurable HTTP adapter, explicit consent and source-free runtime/version discovery pass against localhost fixtures; external provider/CORS remain unqualified. |
 | 14 Terminal/output | P1 | 11–13 | Partial. Virtual VFS shell and captured output work; implement process input after start/history where supported, while keeping the terminal accurately described as virtual. |
 | 15 Packages/frameworks | P0 | 09, 11 | Partial. Pinned package manifest, esbuild-WASM, React, Vue SFC, JSX/TSX and an actual external package build pass; full npm semantics are outside the current browser-only resolver. |
 | 16 Git | P1 | 02, 03 | Partial. Browser-local repository operations pass; remote transport requires a compatible CORS/authentication strategy and must keep credentials in memory only. |
-| 17 Debugger | P2 | 11 | Partial. A real worker-hosted ES5 interpreter supports breakpoint, inspect, step/resume/exception/stop; add browser regression for pause/step-into/out and document the supported language boundary. |
+| 17 Debugger | P2 | 11 | Partial. A real worker-hosted ES5 interpreter supports breakpoint, inspect, step/resume/exception/stop; modern syntax, TS source maps and Python debugging remain. |
 | 18 Templates | P2 | 02, 15 | Partial. Twelve chooser entries are generated; local HTML/JS/Python/React/Vue flows work and remote-only templates disclose requirements. Run each remote template only against a controlled compatible compiler. |
 | 19 UX/accessibility | P1 | 05, 06–14 | Partial. Six viewport sizes pass in Chromium/Firefox/WebKitGTK and essential dialog/button checks pass; add panel resizing, full-screen mode, touch and assistive-technology qualification. |
 | 20 PWA/offline | P1 | 01, 09–13 | Partial. Shell, update rollback, cache migration and cached-Python offline run are verified; test installation UI/device behavior and report uncached resource availability. |

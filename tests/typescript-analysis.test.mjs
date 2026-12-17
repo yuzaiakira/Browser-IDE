@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import test from "node:test";
+import ts from "typescript";
+import { createTypeScriptAnalysisController, createTypeScriptWorkspaceAnalyzer } from "../src/editor/typescript-analysis.js";
+
+const libraryRoot = path.resolve("node_modules/typescript/lib");
+
+async function readDefaultLibraries() {
+  const pending = [ts.getDefaultLibFileName({ target: ts.ScriptTarget.ES2022 })];
+  const libraries = new Map();
+  while (pending.length) {
+    const name = pending.pop();
+    if (libraries.has(name)) continue;
+    const source = await readFile(path.join(libraryRoot, name), "utf8");
+    libraries.set(name, source);
+    for (const [, library] of source.matchAll(/<reference lib="([^"]+)"/g)) pending.push(`lib.${library}.d.ts`);
+    for (const [, relative] of source.matchAll(/<reference path="([^"]+)"/g)) pending.push(relative);
+  }
+  return libraries;
+}
+
+test("TypeScript analysis reports real cross-file type errors with exact locations and clears fixed errors", async () => {
+  const analyze = createTypeScriptWorkspaceAnalyzer(ts, await readDefaultLibraries());
+  const files = [
+    { path: "src/value.ts", kind: "file", content: "export const value: number = \"wrong\";\n" },
+    { path: "src/main.ts", kind: "file", content: 'import { value } from "./value";\nconsole.log(value);\n' }
+  ];
+  const diagnostics = analyze(files);
+  const mismatch = diagnostics.find((item) => item.path === "src/value.ts" && /not assignable to type 'number'/i.test(item.message));
+  assert.ok(mismatch, JSON.stringify(diagnostics));
+  assert.equal(mismatch.line, 1);
+  assert.ok(mismatch.column > 1);
+  assert.equal(mismatch.severity, "error");
+
+  files[0].content = "export const value: number = 4;\n";
+  assert.deepEqual(analyze(files), []);
+});
+
+test("TypeScript analysis catches a missing local import but treats unresolved npm packages as external any", async () => {
+  const analyze = createTypeScriptWorkspaceAnalyzer(ts, await readDefaultLibraries());
+  const diagnostics = analyze([
+    { path: "src/main.ts", kind: "file", content: 'import external from "a-browser-package";\nimport { missing } from "./not-here";\nconsole.log(external, missing);' }
+  ]);
+  assert.equal(diagnostics.some((item) => /Cannot find module '\.\/not-here'/.test(item.message)), true, JSON.stringify(diagnostics));
+  assert.equal(diagnostics.some((item) => /Cannot find module 'a-browser-package'/.test(item.message)), false, JSON.stringify(diagnostics));
+});
+
+test("TypeScript worker controller ignores stale analysis results and disposes pending work", async () => {
+  const workers = [];
+  const applied = [];
+  const controller = createTypeScriptAnalysisController({
+    workerFactory: () => {
+      const worker = { postMessage(message) { this.messages.push(message); }, messages: [], terminate() { this.terminated = true; } };
+      workers.push(worker);
+      return worker;
+    },
+    onDiagnostics: (result) => applied.push(result)
+  });
+  const first = controller.analyze([], { projectId: "old" });
+  const second = controller.analyze([], { projectId: "current" });
+  workers[0].onmessage({ data: { id: 1, type: "analyze", diagnostics: [{ message: "stale" }] } });
+  workers[0].onmessage({ data: { id: 2, type: "analyze", diagnostics: [{ message: "current" }] } });
+  assert.deepEqual(await first, [{ message: "stale" }]);
+  assert.deepEqual(await second, [{ message: "current" }]);
+  assert.deepEqual(applied.map((item) => item.context.projectId), ["current"]);
+
+  const transpilation = controller.transpile("const answer: number = 42;", "src/main.ts");
+  const transpileRequest = workers[0].messages.at(-1);
+  assert.equal(transpileRequest.type, "transpile");
+  workers[0].onmessage({ data: { id: transpileRequest.id, type: "transpile", result: "const answer = 42;" } });
+  assert.equal(await transpilation, "const answer = 42;");
+
+  const pending = controller.analyze([], { projectId: "current" });
+  controller.dispose();
+  await assert.rejects(pending, /stopped/);
+  assert.equal(workers[0].terminated, true);
+});

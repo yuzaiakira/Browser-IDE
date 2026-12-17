@@ -6,19 +6,28 @@ import { VirtualFileSystem } from "./workspace/virtual-file-system.js";
 import { ProjectLifecycle } from "./workspace/project-lifecycle.js";
 import { prepareWorkspaceReplacement, searchPattern, searchWorkspace } from "./search/workspace-search.js";
 import { buildPreviewDocument as buildWorkspacePreview, getPreviewDiagnostics } from "./preview/preview-builder.js";
+import { createPreviewController } from "./preview/preview-controller.js";
+import { createPreviewViewportController } from "./preview/viewport-controller.js";
 import { readWorkspacePackage } from "./workspace/browser-dependencies.js";
 import { removePackageDependency, updatePackageManifest } from "./workspace/package-manager.js";
-import { entriesFromDirectoryFiles, entriesFromZipFile, readDirectoryHandle } from "./workspace/project-import.js";
+import { entriesFromDirectoryFiles, entriesFromZipFile, readDirectoryHandleSnapshot } from "./workspace/project-import.js";
 import { writeDirectoryHandle } from "./workspace/project-export.js";
 import { createProjectTemplate, projectTemplateDescriptions } from "./workspace/project-templates.js";
 import { fileLanguage, languageByExtension } from "./editor/languages.js";
+import { typeScriptWorkerController } from "./editor/typescript-analysis.js";
 import { renderFileTree } from "./ui/file-tree.js";
 import { saveRuntimeSettings as persistRuntimeSettings } from "./settings/runtime-settings.js";
 import { normalizeEditorSettings, saveEditorSettings } from "./settings/editor-settings.js";
 import { createEditorSettingsController } from "./settings/settings-controller.js";
+import { createKeyboardShortcutsController } from "./settings/keyboard-shortcuts-controller.js";
+import { saveKeyboardShortcuts } from "./settings/keyboard-shortcuts.js";
 import { ConsoleView } from "./terminal/console-view.js";
 import { VirtualShell } from "./terminal/virtual-shell.js";
 import { RuntimeRunController } from "./runtime/run-controller.js";
+import { createRemoteRuntimeController } from "./runtime/remote-runtime-controller.js";
+import { pythonRuntime } from "./runtime/python-runtime.js";
+import { createPythonPackageController } from "./runtime/python-package-controller.js";
+import { PYODIDE_VERSION } from "./runtime/python-version.js";
 import { createRuntimeOrchestrator } from "./runtime/runtime-orchestrator.js";
 import { DebugRuntime } from "./runtime/debug-runtime.js";
 import { DialogManager } from "./ui/dialog-manager.js";
@@ -105,26 +114,64 @@ const editorSettings = createEditorSettingsController({
   $, state,
   persistGlobal: (preferences) => saveEditorSettings(undefined, preferences),
   scheduleWorkspaceStateSave,
+  persistWorkspaceStateNow,
   recreateEditor: (entry) => createEditor(entry),
   findEntry,
   setStatus,
   appendConsole,
   closeModal
 });
+const keyboardShortcuts = createKeyboardShortcutsController({ $, state, persist: saveKeyboardShortcuts });
+keyboardShortcuts.bind();
 let gitRepository = null;
 let gitRepositoryProjectId = null;
-let browserBundler = null;
-let previewBuildController = null;
 let shellProjectId = null;
 let workspaceShell = null;
 const diagnosticsCache = new Map();
 const diagnosticsTimers = new Map();
 const diagnosticsRevisions = new Map();
+let typeScriptAnalysisTimer = null;
+const typeScriptAnalysis = typeScriptWorkerController;
+typeScriptAnalysis.setCallbacks({
+  onDiagnostics: ({ diagnostics, context }) => {
+    const projectId = context?.projectId;
+    if (!projectId || state.project?.id !== projectId) return;
+    const byPath = new Map();
+    for (const diagnostic of diagnostics) {
+      const items = byPath.get(diagnostic.path) || [];
+      items.push(diagnostic);
+      byPath.set(diagnostic.path, items);
+    }
+    for (const entry of workspaceEntries()) {
+      if (!isFile(entry) || !/\.tsx?$/i.test(entry.path) || typeof entry.content !== "string") continue;
+      const key = `${projectId}\u0000${entry.path}`;
+      const current = diagnosticsCache.get(key) || [];
+      const syntax = current.filter((diagnostic) => diagnostic.source !== "typescript");
+      diagnosticsCache.set(key, [...syntax, ...(byPath.get(entry.path) || [])]);
+    }
+    renderEditorDiagnostics();
+    if (state.currentPath && state.editorView) {
+      const diagnostics = diagnosticsCache.get(`${projectId}\u0000${state.currentPath}`) || [];
+      import("./editor/code-editor.js").then(({ updateCodeEditorDiagnostics }) => updateCodeEditorDiagnostics(state.editorView, diagnostics));
+    }
+  },
+  onError: (error, context) => {
+    if (context?.projectId === state.project?.id) setStatus(`TypeScript analysis unavailable: ${error.message || error}`, "error");
+  }
+});
 const consoleView = new ConsoleView({
   output: $("#console-output"),
   problems: $("#runtime-problems"),
   problemCount: $("#problem-count"),
   runtimeLabel: $("#runtime-label")
+});
+const pythonPackages = createPythonPackageController({
+  $, documentObject: document, state, projectStore, runtime: pythonRuntime,
+  runtimeVersion: PYODIDE_VERSION, captureWorkspaceState, setRuntimeLabel
+});
+const remoteRuntimeController = createRemoteRuntimeController({
+  $, documentObject: document,
+  getExecutionEndpoint: () => $("#runtime-endpoint").value.trim() || DEFAULT_RUNTIME_ENDPOINT
 });
 
 function attachFileSystem(project) {
@@ -1657,6 +1704,7 @@ function scheduleSourceDiagnostics(path, source) {
   const projectId = state.project?.id;
   if (!projectId || typeof source !== "string") return;
   const key = `${projectId}\u0000${path}`;
+  scheduleTypeScriptAnalysis(projectId);
   const revision = (diagnosticsRevisions.get(key) || 0) + 1;
   diagnosticsRevisions.set(key, revision);
   clearTimeout(diagnosticsTimers.get(key));
@@ -1676,6 +1724,18 @@ function scheduleSourceDiagnostics(path, source) {
       appendConsole(`Diagnostics could not analyze ${path}: ${error.message || error}`, "info");
     }
   }, 300));
+}
+
+function scheduleTypeScriptAnalysis(projectId = state.project?.id) {
+  if (!projectId) return;
+  clearTimeout(typeScriptAnalysisTimer);
+  typeScriptAnalysisTimer = setTimeout(() => {
+    typeScriptAnalysisTimer = null;
+    if (state.project?.id !== projectId) return;
+    const files = workspaceEntries();
+    if (!files.some((entry) => isFile(entry) && /\.tsx?$/i.test(entry.path) && typeof entry.content === "string")) return;
+    typeScriptAnalysis.analyze(files, { projectId }).catch(() => {});
+  }, 450);
 }
 
 async function openProblemAction(event) {
@@ -1853,47 +1913,34 @@ function previewBuildEntry(activeEntry) {
   return null;
 }
 
-async function buildPreview(activeEntry, signal = null) {
-  previewBuildController?.abort();
-  const controller = new AbortController();
-  previewBuildController = controller;
-  const abortBuild = () => controller.abort();
-  signal?.addEventListener("abort", abortBuild, { once: true });
-  try {
-    const entries = workspaceEntries();
-    const entryPath = previewBuildEntry(activeEntry);
-    let output = null;
-    if (entryPath) {
-      const { BrowserBundler } = await import("./build/browser-bundler.js");
-      browserBundler ||= new BrowserBundler();
-      appendConsole(`Building workspace entry ${entryPath}…`, "info");
-      output = await browserBundler.bundle({
-        entryPath,
-        files: entries,
-        signal: controller.signal,
-        onProgress: (message) => setStatus(message, "info")
-      });
-      if (controller.signal.aborted) return 1;
-      for (const warning of output.warnings) appendConsole(`Build warning: ${warning}`, "info");
-      appendConsole(`Built ${output.inputCount} modules (${output.outputBytes.toLocaleString()} bytes).`, "success");
-    }
-    state.previewNonce = uid();
-    const previewDocument = buildWorkspacePreview(entries, activeEntry, output, state.previewNonce);
-    const previewTitle = new DOMParser().parseFromString(previewDocument, "text/html").title || fileName(activeEntry?.path || "local");
-    switchRightTab("preview");
-    showPreview(previewDocument, previewTitle);
-    reportPreviewDiagnostics(activeEntry, Boolean(output));
-    return 0;
-  } catch (error) {
-    if (error?.name === "AbortError" || controller.signal.aborted) return 1;
-    appendConsole(`Preview build failed: ${error.message || error}`, "error");
-    setStatus("Preview build failed", "error");
-    return 1;
-  } finally {
-    signal?.removeEventListener("abort", abortBuild);
-    if (previewBuildController === controller) previewBuildController = null;
+const previewController = createPreviewController({
+  state,
+  workspaceEntries,
+  previewBuildEntry,
+  buildPreviewDocument: (entries, activeEntry, output, nonce) => buildWorkspacePreview(entries, activeEntry, output, nonce),
+  getPreviewDiagnostics,
+  setStatus,
+  appendConsole,
+  switchRightTab,
+  showPreview,
+  uid,
+  updateHistory: ({ canGoBack, canGoForward }) => {
+    $("[data-action=\"preview-back\"]").disabled = !canGoBack;
+    $("[data-action=\"preview-forward\"]").disabled = !canGoForward;
   }
-}
+});
+
+const previewViewport = createPreviewViewportController({
+  wrapper: $(".preview-frame-wrap"),
+  frame: $("#preview-frame"),
+  modeInput: $("#preview-viewport"),
+  widthInput: $("#preview-viewport-width"),
+  heightInput: $("#preview-viewport-height"),
+  customFields: $("#preview-custom-fields"),
+  setStatus
+});
+
+const buildPreview = (activeEntry, signal = null) => previewController.buildPreview(activeEntry, signal);
 
 const runtimeOrchestrator = createRuntimeOrchestrator({
   state, runtimeRuns, $, findEntry, workspaceEntries, syncEditorToFile, previewBuildEntry, buildPreview,
@@ -1903,13 +1950,8 @@ const runtimeOrchestrator = createRuntimeOrchestrator({
 function runActiveFile() { return runtimeOrchestrator.runActiveFile(); }
 function stopActiveRun() { return runtimeOrchestrator.stopActiveRun(); }
 
-function reportPreviewDiagnostics(activeEntry, bundled = false) {
-  for (const diagnostic of getPreviewDiagnostics(workspaceEntries(), activeEntry, { bundled })) appendConsole(`Preview warning: ${diagnostic}`, "info");
-}
-
 function refreshPreview() {
-  const activeEntry = findEntry(state.currentPath);
-  return buildPreview(activeEntry).then((code) => { if (code === 0) appendConsole("Preview refreshed.", "info"); });
+  return previewController.refresh().then((code) => { if (code === 0) appendConsole("Preview refreshed.", "info"); });
 }
 
 async function formatActiveFile({ quiet = false, duringSave = false } = {}) {
@@ -1991,8 +2033,13 @@ async function openProject() {
   if (window.showDirectoryPicker) {
     try {
       const handle = await window.showDirectoryPicker({ mode: "read" });
-      const entries = await readDirectoryHandle(handle);
-      await activateProject(createProject(handle.name, entries), `Opened ${handle.name}.`);
+      const snapshot = await readDirectoryHandleSnapshot(handle);
+      const project = createProject(handle.name, snapshot.entries);
+      project.workspaceState = { ...(project.workspaceState || {}), folderBaseline: snapshot.fingerprints };
+      if (await activateProject(project, `Opened ${handle.name}.`)) {
+        try { await projectStore.saveDirectoryHandle(project.id, handle); }
+        catch (error) { appendConsole(`The folder was opened, but this browser cannot remember its handle. Select it again to sync later. ${error.message || error}`, "info"); }
+      }
       return;
     } catch (error) { if (error?.name === "AbortError") return; appendConsole(`Could not open folder: ${error.message}`, "error"); }
   }
@@ -2003,21 +2050,56 @@ async function saveProjectToDisk() {
   if (!await saveWorkspace()) return;
   if (!window.showDirectoryPicker) { appendConsole("The browser copy is saved. Use Export to download a ZIP for your filesystem.", "info"); return; }
   try {
-    const directory = await window.showDirectoryPicker({ mode: "readwrite" });
+    const savedHandle = await projectStore.loadDirectoryHandle(state.project.id);
+    let directory = null;
+    if (savedHandle?.queryPermission) {
+      try {
+        if (await savedHandle.queryPermission({ mode: "readwrite" }) === "granted") directory = savedHandle;
+      } catch { /* Re-prompt through the picker below when a saved permission expired. */ }
+    }
+    if (!directory) directory = await window.showDirectoryPicker({ mode: "readwrite" });
+    let isSameFolder = false;
+    try { isSameFolder = Boolean(savedHandle && await directory.isSameEntry?.(savedHandle)); }
+    catch { isSameFolder = false; }
+    const baseline = isSameFolder ? (state.project.workspaceState?.folderBaseline || {}) : {};
     const result = await writeDirectoryHandle(directory, workspaceEntries(), {
+      baseline,
+      resolveConflicts: async (conflicts) => {
+        const sample = conflicts.slice(0, 8).map(({ path, message }) => `• ${path}: ${message}`).join("\n");
+        const remainder = conflicts.length > 8 ? `\n… and ${conflicts.length - 8} more` : "";
+        if (conflicts.some((conflict) => conflict.kind.endsWith("collision"))) {
+          appendConsole(`Folder sync found a file/directory name conflict and made no changes: ${sample}${remainder}`, "error");
+          return null;
+        }
+        return confirm(`Some host files differ from the versions imported into this workspace. OK overwrites or restores the listed workspace paths; Cancel leaves the folder unchanged.\n\n${sample}${remainder}`)
+          ? { overwritePaths: conflicts.filter((conflict) => conflict.kind !== "modified-stale").map(({ path }) => path) }
+          : null;
+      },
       confirmDelete: (staleFiles) => {
         const sample = staleFiles.slice(0, 8).map((path) => `• ${path}`).join("\n");
         const remainder = staleFiles.length > 8 ? `\n… and ${staleFiles.length - 8} more` : "";
-        return confirm(`The selected folder has ${staleFiles.length} file(s) that are not in this workspace. Syncing will delete them, including any binary or hidden files. Continue?\n\n${sample}${remainder}`);
+        return confirm(`These ${staleFiles.length} unchanged files were imported into this workspace and later removed here. Delete only these files from the selected folder? Untracked or externally changed files are preserved.\n\n${sample}${remainder}`);
       }
     });
     if (result.cancelled) {
-      setStatus("Folder sync cancelled; no folder files were changed", "info");
-      appendConsole(`Folder sync cancelled. ${result.staleFiles.length} extra file(s) were left untouched.`, "info");
+      const conflicts = result.conflicts || [];
+      setStatus(conflicts.length ? "Folder sync paused for conflicts" : "Folder sync cancelled; no folder files were changed", conflicts.length ? "error" : "info");
+      if (conflicts.length) appendConsole(`Folder sync made no changes. Resolve or explicitly overwrite the listed host-file conflicts, then retry:\n${conflicts.map(({ path, message }) => `• ${path}: ${message}`).join("\n")}`, "error");
+      else appendConsole(`Folder sync cancelled. ${result.staleFiles?.length || 0} known unchanged file(s) were left untouched.`, "info");
       return;
     }
-    setStatus("Workspace synced to selected folder", "success");
-    appendConsole(`Folder sync complete: wrote ${result.writtenFiles} file(s), ensured ${result.createdOrEnsuredFolders} folder(s), and removed ${result.removedFiles} stale file(s).`, "success");
+    state.project.workspaceState = { ...(state.project.workspaceState || {}), folderBaseline: result.baseline };
+    try { await projectStore.saveWorkspaceState(state.project.id, state.project.workspaceState); }
+    catch (error) { appendConsole(`The folder was synchronized, but its conflict baseline could not be saved. Reopen the folder before syncing again. ${error.message || error}`, "error"); }
+    try { await projectStore.saveDirectoryHandle(state.project.id, directory); }
+    catch (error) { appendConsole(`The folder was synchronized, but this browser cannot remember the folder handle. Select it again to sync later. ${error.message || error}`, "info"); }
+    if (result.saved) {
+      setStatus("Workspace synced to selected folder", "success");
+      appendConsole(`Folder sync complete: wrote ${result.writtenFiles} file(s), ensured ${result.createdOrEnsuredFolders} folder(s), removed ${result.removedFiles} confirmed file(s), and preserved ${result.preservedFiles.length} unrelated file(s).`, "success");
+    } else {
+      setStatus("Folder sync completed with unresolved conflicts", "error");
+      appendConsole(`Folder sync left these conflicts untouched: ${result.skippedPaths.join(", ")}. Wrote ${result.writtenFiles} file(s) and preserved ${result.preservedFiles.length} unrelated file(s).`, "error");
+    }
   } catch (error) { if (error?.name !== "AbortError") appendConsole(`Could not save folder: ${error.message}`, "error"); }
 }
 
@@ -2047,7 +2129,7 @@ async function createProjectFromTemplate() {
   }
 }
 
-function renderAll() { renderTree(); renderTabs(); renderProjectMeta(); updateFileStatus(state.currentPath); renderSourceChanges(); renderPackageManager(); renderEditorDiagnostics(); if (state.project) updateTerminalPrompt(); }
+function renderAll() { renderTree(); renderTabs(); renderProjectMeta(); updateFileStatus(state.currentPath); renderSourceChanges(); renderPackageManager(); pythonPackages.render(); renderEditorDiagnostics(); if (state.project) updateTerminalPrompt(); }
 
 function showModal(id) { dialogManager.show(id); }
 function closeModal() { dialogManager.close(); }
@@ -2077,6 +2159,7 @@ function registerServiceWorker() {
 
 function saveRuntimeSettings() {
   state.settings.runtimeEndpoint = $("#runtime-endpoint").value.trim() || DEFAULT_RUNTIME_ENDPOINT;
+  state.settings.runtimeCatalogEndpoint = $("#runtime-catalog-endpoint").value.trim();
   state.settings.runtimeLanguage = $("#runtime-language").value || "auto";
   state.settings.runtimeVersion = $("#runtime-version").value.trim() || "*";
   const result = persistRuntimeSettings(undefined, state.settings);
@@ -2087,6 +2170,13 @@ function saveRuntimeSettings() {
     const error = result.error;
     setStatus("Runtime settings apply until this tab closes", "error");
     appendConsole(`Could not persist runtime settings: ${error.message || error}`, "error");
+  }
+}
+
+function renderHelpShortcuts() {
+  for (const [action, shortcut] of Object.entries(state.keyboardShortcuts)) {
+    const target = $(`[data-shortcut-display="${action}"]`);
+    if (target) target.textContent = shortcut;
   }
 }
 
@@ -2117,9 +2207,16 @@ function setupEvents() {
   $("#project-template").addEventListener("change", updateTemplateDescription);
   window.addEventListener("message", (event) => {
     const frame = $("#preview-frame");
-    if (event.source !== frame.contentWindow || event.data?.source !== "browser-ide-preview" || event.data?.nonce !== state.previewNonce) return;
+    if (event.origin !== "null" || event.source !== frame.contentWindow || event.data?.source !== "browser-ide-preview" || event.data?.nonce !== state.previewNonce) return;
     if (event.data.type === "ready") {
       $("#preview-address").textContent = `browser-preview / ${event.data.message}`;
+      return;
+    }
+    if (event.data.type === "navigate") {
+      if (typeof event.data.message !== "string" || event.data.message.length > 2048) return;
+      void previewController.navigate(event.data.message).then((navigated) => {
+        if (!navigated) appendConsole(`Preview navigation target was not found in this workspace: ${event.data.message}`, "info");
+      });
       return;
     }
     const type = event.data.type === "error" ? "error" : event.data.type === "warn" ? "info" : "output";
@@ -2149,14 +2246,16 @@ function setupEvents() {
     "terminal-command": submitTerminalCommand,
     "open-terminal": () => { if (state.project) updateTerminalPrompt(); $("#terminal-input").focus(); },
     "refresh-preview": refreshPreview,
+    "preview-back": () => previewController.goBack(),
+    "preview-forward": () => previewController.goForward(),
     "format-file": formatActiveFile,
     "replace-search": replaceSearchMatches,
     "apply-search-replace": applyWorkspaceReplacement,
     "cancel-search-replace": cancelWorkspaceReplacement,
     "undo-workspace-replace": undoWorkspaceReplacement,
     "mark-clean": markAllClean,
-    settings: () => { editorSettings.render(); showModal("settings-modal"); },
-    help: () => showModal("help-modal"),
+    settings: () => { editorSettings.render(); keyboardShortcuts.render(); showModal("settings-modal"); },
+    help: () => { renderHelpShortcuts(); showModal("help-modal"); },
     "close-modal": closeModal,
     "open-runtime": () => { closeModal(); switchRightTab("runtime"); },
     "toggle-console": () => { state.consoleCollapsed = !state.consoleCollapsed; $("#console-body").style.display = state.consoleCollapsed ? "none" : "block"; },
@@ -2165,13 +2264,22 @@ function setupEvents() {
     "toggle-preview-panel": toggleRightPanel,
     "project-menu": async () => { syncEditorToFile(); await saveWorkspace(true); showModal("projects-modal"); await renderProjectList(); },
     "save-runtime": saveRuntimeSettings,
+    "discover-runtimes": remoteRuntimeController.discover,
+    "cancel-runtime-discovery": remoteRuntimeController.cancel,
     "save-editor-settings": editorSettings.apply,
-    "editor-settings-reset": editorSettings.restoreDefaults
+    "save-shortcuts": keyboardShortcuts.apply,
+    "shortcuts-reset": keyboardShortcuts.restoreDefaults,
+    "editor-settings-reset": editorSettings.restoreDefaults,
+    "reset-preview-viewport": () => previewViewport.restoreDefaults()
   };
   actions["open-problem"] = openProblemAction;
   actions["add-package"] = addPackageDependency;
   actions["remove-package"] = removePackageDependencyAction;
   actions["clear-dependency-cache"] = clearDependencyCache;
+  actions["python-list-packages"] = pythonPackages.browse;
+  actions["python-add-package"] = pythonPackages.add;
+  actions["python-cancel-package"] = pythonPackages.cancel;
+  actions["python-remove-package"] = pythonPackages.remove;
   actions["recovery-restore"] = restoreRecoveryCandidate;
   actions["recovery-copy"] = () => recoverAsProject();
   actions["recovery-dismiss"] = dismissRecoveryCandidate;
@@ -2183,6 +2291,7 @@ function setupEvents() {
     actions[action] = (event) => runGitAction(action, event.target.closest("[data-action]")?.dataset.gitPath);
   }
   actions["save-conflict-copy"] = saveConflictCopy;
+  $("#runtime-language").addEventListener("change", remoteRuntimeController.renderVersions);
   registerApplicationEvents({
     $, $$, documentObject: document, windowObject: window, state, dialogManager, actions,
     runFileContextAction, closeFileContextMenu, setSidebarView, moveEntry,

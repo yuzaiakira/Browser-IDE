@@ -6,7 +6,7 @@ export const projectTemplateDescriptions = Object.freeze({
   empty: "An empty local workspace with no source files.",
   html: "HTML, CSS, and JavaScript preview locally in an isolated browser frame.",
   javascript: "Run JavaScript in a terminable worker. Use Preview for DOM-dependent code.",
-  typescript: "Build a multi-file TypeScript web app locally; semantic type checking is not included yet.",
+  typescript: "Build a multi-file TypeScript web app locally with deferred worker-based semantic diagnostics.",
   python: "Run Python locally with Pyodide. The runtime downloads on first use and is cached for offline use.",
   c: "Requires a compatible remote execution endpoint. Source is sent only after explicit consent.",
   cpp: "Requires a compatible remote execution endpoint. Source is sent only after explicit consent.",

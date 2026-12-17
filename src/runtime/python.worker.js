@@ -1,10 +1,13 @@
 import { loadPyodide } from "pyodide";
+import { PYODIDE_VERSION } from "./python-version.js";
 
 const PYODIDE_BASE = import.meta.env.DEV
   ? new URL("/pyodide/", self.location.href).href
   : new URL("../pyodide/", self.location.href).href;
+const PYODIDE_PACKAGE_BASE = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`;
 const MAX_OUTPUT_BYTES = 256 * 1024;
 let pyodidePromise;
+let packageIndexPromise;
 
 function loadPyodideRuntime() {
   if (!pyodidePromise) {
@@ -12,6 +15,77 @@ function loadPyodideRuntime() {
     pyodidePromise.catch(() => { pyodidePromise = null; });
   }
   return pyodidePromise;
+}
+
+async function loadPackageIndex() {
+  if (!packageIndexPromise) {
+    packageIndexPromise = fetch(new URL("pyodide-lock.json", PYODIDE_BASE))
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`Could not load the Pyodide package index (${response.status}).`);
+        return response.json();
+      })
+      .then((lock) => Object.entries(lock.packages || {})
+        .filter(([, packageInfo]) => packageInfo.package_type === "package" && !packageInfo.name?.endsWith("-tests"))
+        .map(([name]) => name)
+        .sort((left, right) => left.localeCompare(right)));
+    packageIndexPromise.catch(() => { packageIndexPromise = null; });
+  }
+  return packageIndexPromise;
+}
+
+function checkedPackageRequirements(packages = []) {
+  if (!Array.isArray(packages)) throw new Error("Python package requirements must be a list.");
+  return packages.map((item) => {
+    const source = item?.source;
+    const name = String(item?.name || "").trim();
+    if (source === "pyodide" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}$/.test(name)) return { name, source };
+    if (source === "micropip" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}(?:==[a-zA-Z0-9][a-zA-Z0-9.*+-]{0,40})?$/.test(name)) return { name, source };
+    throw new Error(`Unsupported Python package requirement: ${name || "(empty)"}.`);
+  });
+}
+
+async function installPythonPackages(pyodide, rawPackages, runId) {
+  const packages = checkedPackageRequirements(rawPackages);
+  const pyodidePackages = packages.filter((item) => item.source === "pyodide").map(({ name }) => name);
+  const micropipPackages = packages.filter((item) => item.source === "micropip").map(({ name }) => name);
+  if (pyodidePackages.length || micropipPackages.length) {
+    // Pyodide 0.26.2 ignores packageCacheDir in browsers. Keep its core runtime
+    // local for offline startup, then direct optional package wheels to the
+    // matching pinned CDN. The lockfile itself remains the locally loaded copy.
+    if (!pyodide._api?.config) throw new Error("This Pyodide version does not expose the package URL configuration required for optional packages.");
+    pyodide._api.config.indexURL = PYODIDE_PACKAGE_BASE;
+  }
+  if (pyodidePackages.length) {
+    const available = new Set(await loadPackageIndex());
+    const unsupported = pyodidePackages.filter((name) => !available.has(name));
+    if (unsupported.length) throw new Error(`Unsupported Pyodide package(s): ${unsupported.join(", ")}. Choose a name from the available package list.`);
+    self.postMessage({ type: "loading", runId, message: `Loading Pyodide packages: ${pyodidePackages.join(", ")}…` });
+    const packageErrors = [];
+    await pyodide.loadPackage(pyodidePackages, {
+      messageCallback: (message) => self.postMessage({ type: "loading", runId, message: String(message) }),
+      errorCallback: (message) => {
+        packageErrors.push(String(message));
+        self.postMessage({ type: "loading", runId, message: `Package warning: ${String(message)}` });
+      }
+    });
+    const missing = pyodidePackages.filter((name) => !Object.hasOwn(pyodide.loadedPackages, name));
+    if (missing.length) throw new Error(`Could not load Pyodide package(s): ${missing.join(", ")}.${packageErrors.length ? ` ${packageErrors.slice(-2).join(" ")}` : " Check your network connection and try again."}`);
+  }
+  if (micropipPackages.length) {
+    self.postMessage({ type: "loading", runId, message: `Installing pure Python wheels with micropip: ${micropipPackages.join(", ")}…` });
+    const packageErrors = [];
+    await pyodide.loadPackage("micropip", {
+      messageCallback: (message) => self.postMessage({ type: "loading", runId, message: String(message) }),
+      errorCallback: (message) => {
+        packageErrors.push(String(message));
+        self.postMessage({ type: "loading", runId, message: `Package warning: ${String(message)}` });
+      }
+    });
+    if (!Object.hasOwn(pyodide.loadedPackages, "micropip")) {
+      throw new Error(`Could not load the Pyodide micropip package.${packageErrors.length ? ` ${packageErrors.slice(-2).join(" ")}` : " Check your network connection and try again."}`);
+    }
+    await pyodide.runPythonAsync(`import micropip\nawait micropip.install(${JSON.stringify(micropipPackages)})`);
+  }
 }
 
 function checkedPath(path) {
@@ -93,13 +167,29 @@ function prepareWorkspace(pyodide, files) {
 }
 
 self.onmessage = async ({ data }) => {
-  if (data?.type !== "run") return;
-  const { runId, entryPath, code, files = [], stdin = "" } = data;
+  if (data?.type === "list-packages") {
+    const { runId } = data;
+    try {
+      self.postMessage({ type: "loading", runId, message: "Reading supported Pyodide packages…" });
+      self.postMessage({ type: "result", runId, value: await loadPackageIndex() });
+    } catch (error) {
+      self.postMessage({ type: "failure", runId, name: error?.name, message: error?.message || String(error) });
+    }
+    return;
+  }
+  if (!["run", "install-packages"].includes(data?.type)) return;
+  const { type, runId, entryPath, code, files = [], stdin = "", packages = [] } = data;
   const send = outputSender(runId);
   try {
     self.postMessage({ type: "loading", runId, message: "Loading Python WebAssembly runtime…" });
     const pyodide = await loadPyodideRuntime();
+    if (type === "install-packages") {
+      await installPythonPackages(pyodide, packages, runId);
+      self.postMessage({ type: "result", runId, value: true });
+      return;
+    }
     self.postMessage({ type: "loading", runId, message: "Preparing Python workspace…" });
+    await installPythonPackages(pyodide, packages, runId);
     const searchPaths = prepareWorkspace(pyodide, files);
     const lines = String(stdin).replace(/\r\n/g, "\n").split("\n");
     let nextInput = 0;

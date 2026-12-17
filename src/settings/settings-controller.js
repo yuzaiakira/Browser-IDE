@@ -15,7 +15,7 @@ const FIELDS = Object.freeze({
 });
 
 export function createEditorSettingsController({
-  $, state, persistGlobal, scheduleWorkspaceStateSave, recreateEditor,
+  $, state, persistGlobal, scheduleWorkspaceStateSave, persistWorkspaceStateNow, recreateEditor,
   findEntry, setStatus, appendConsole, closeModal,
   defaults = DEFAULT_EDITOR_SETTINGS
 }) {
@@ -38,20 +38,20 @@ export function createEditorSettingsController({
     }
   }
 
-  function apply() {
+  async function apply() {
     const preferences = read();
     const workspaceSpecific = $("#workspace-editor-settings").checked;
+    let globalResult = null;
     if (!workspaceSpecific) {
-      const result = persistGlobal(preferences);
-      if (!result.saved) {
+      globalResult = persistGlobal(preferences);
+      if (!globalResult.saved) {
         setStatus("Editor settings apply until this tab closes", "error");
-        appendConsole(`Could not persist editor settings: ${result.error?.message || result.error}`, "error");
+        appendConsole(`Could not persist editor settings: ${globalResult.error?.message || globalResult.error}`, "error");
         return false;
       }
-      state.globalEditorPreferences = result.settings;
     }
-    state.editorPreferences = preferences;
     if (state.project) {
+      const previousWorkspaceState = state.project.workspaceState;
       const workspaceState = { ...(state.project.workspaceState || {}) };
       if (workspaceSpecific) {
         workspaceState.workspaceSpecificEditorSettings = true;
@@ -61,8 +61,18 @@ export function createEditorSettingsController({
         delete workspaceState.editorPreferences;
       }
       state.project.workspaceState = workspaceState;
-      scheduleWorkspaceStateSave();
+      try {
+        if (persistWorkspaceStateNow) await persistWorkspaceStateNow();
+        else scheduleWorkspaceStateSave();
+      } catch (error) {
+        state.project.workspaceState = previousWorkspaceState;
+        setStatus("Could not save editor settings", "error");
+        appendConsole(`Could not save editor settings: ${error.message || error}`, "error");
+        return false;
+      }
     }
+    if (globalResult) state.globalEditorPreferences = globalResult.settings;
+    state.editorPreferences = preferences;
     if (state.currentPath) recreateEditor(findEntry(state.currentPath));
     setStatus("Editor settings applied", "success");
     closeModal();

@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "vite build && node scripts/copy-pyodide-runtime.mjs && node scripts/generate-precache-manifest.mjs && node scripts/measure-build.mjs && node scripts/clean-build-metadata.mjs",
+    "build": "vite build && node scripts/copy-pyodide-runtime.mjs && node scripts/copy-typescript-libs.mjs && node scripts/generate-precache-manifest.mjs && node scripts/measure-build.mjs && node scripts/clean-build-metadata.mjs",
     "preview": "vite preview --host 127.0.0.1",
     "lint": "eslint src scripts tests vite.config.js eslint.config.js",
     "measure:build": "npm run build",

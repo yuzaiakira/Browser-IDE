@@ -1,5 +1,6 @@
 import { MAX_IMPORTED_ARCHIVE, MAX_IMPORTED_BYTES, MAX_IMPORTED_FILES } from "../core/state.js";
 import { validateWorkspacePath } from "../shared/paths.js";
+import { fingerprintBytes } from "./folder-fingerprint.js";
 
 const BINARY_MIME_PREFIXES = ["image/", "audio/", "video/", "font/"];
 const BINARY_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "bmp", "mp3", "wav", "ogg", "mp4", "webm", "woff", "woff2", "ttf", "otf", "pdf", "zip", "wasm"]);
@@ -115,8 +116,9 @@ export async function entriesFromDirectoryFiles(fileList) {
   return { rootName, entries };
 }
 
-export async function readDirectoryHandle(handle) {
+export async function readDirectoryHandleSnapshot(handle) {
   const entries = [];
+  const fingerprints = {};
   let fileCount = 0;
   let totalBytes = 0;
   async function visit(directory, prefix = "") {
@@ -133,12 +135,22 @@ export async function readDirectoryHandle(handle) {
         if (file.size > MAX_IMPORTED_BYTES || totalBytes + file.size > MAX_IMPORTED_BYTES) {
           throw new Error("Folder content is larger than 100 MiB.");
         }
-        const decoded = await readFileContent(file, totalBytes);
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const nextTotal = totalBytes + (file.size || 0);
+        if (nextTotal > MAX_IMPORTED_BYTES) throw new Error("Folder content is larger than 100 MiB.");
+        const content = contentFromBytes(bytes, file.name, file.type || "");
+        const fingerprint = await fingerprintBytes(bytes);
+        const decoded = { content, totalBytes: nextTotal };
         totalBytes = decoded.totalBytes;
         entries.push({ path, kind: "file", content: decoded.content });
+        fingerprints[path] = fingerprint;
       }
     }
   }
   await visit(handle);
-  return entries;
+  return { entries, fingerprints };
+}
+
+export async function readDirectoryHandle(handle) {
+  return (await readDirectoryHandleSnapshot(handle)).entries;
 }

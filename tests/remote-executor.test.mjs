@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createServer } from "node:http";
-import { describeRemoteEndpoint, executeRemote, remoteLanguages, remoteSourceFiles } from "../src/runtime/remote-executor.js";
+import { deriveRuntimeCatalogEndpoint, describeRemoteEndpoint, discoverRemoteRuntimes, executeRemote, remoteLanguages, remoteSourceFiles } from "../src/runtime/remote-executor.js";
 
 test("remote runtime mapping uses the expected bridge language ids", () => {
   assert.equal(remoteLanguages.cpp.language, "c++");
@@ -10,6 +10,54 @@ test("remote runtime mapping uses the expected bridge language ids", () => {
 
 test("remote destination display omits credentials and query values", () => {
   assert.equal(describeRemoteEndpoint("https://user:secret@executor.test/run?token=hidden"), "https://executor.test/run");
+});
+
+test("runtime catalog endpoint follows Piston-style execution paths and strips query credentials", () => {
+  assert.equal(deriveRuntimeCatalogEndpoint("https://executor.test/api/execute?token=hidden"), "https://executor.test/api/runtimes");
+  assert.equal(deriveRuntimeCatalogEndpoint("http://localhost:3000/api/v2/piston/execute"), "http://localhost:3000/api/v2/piston/runtimes");
+  assert.throws(() => deriveRuntimeCatalogEndpoint("https://user:secret@executor.test/execute"), /cannot embed credentials/);
+});
+
+test("runtime discovery parses provider versions and filters to supported bridge languages", async (t) => {
+  let method;
+  let requestUrl;
+  let sourceBody = "";
+  const server = createServer(async (request, response) => {
+    method = request.method;
+    requestUrl = request.url;
+    for await (const chunk of request) sourceBody += chunk;
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify([
+      { language: "c", version: "10.2.0", aliases: [] },
+      { language: "c++", version: "10.2.0", aliases: ["cpp"] },
+      { language: "python", version: "3.12.1", aliases: ["py"] },
+      { language: "rust", version: "1.75.0", aliases: [] }
+    ]));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const endpoint = `http://127.0.0.1:${server.address().port}/execute`;
+  const result = await discoverRemoteRuntimes({ endpoint });
+  assert.equal(method, "GET");
+  assert.equal(requestUrl, "/runtimes");
+  assert.equal(sourceBody, "", "runtime discovery never sends workspace source or input");
+  assert.deepEqual(result.supportedLanguages, ["c", "c++", "rust"]);
+  assert.deepEqual(result.runtimes.map(({ language, version }) => [language, version]), [["c", "10.2.0"], ["c++", "10.2.0"], ["python", "3.12.1"], ["rust", "1.75.0"]]);
+  assert.deepEqual(result.capabilities, { runtimeListing: true, versionListing: true });
+});
+
+test("runtime discovery reports unsupported catalogs, malformed data, rate limits, cancellation and timeout", async () => {
+  const base = { endpoint: "https://provider.test/execute" };
+  await assert.rejects(discoverRemoteRuntimes({ ...base, fetchImpl: async () => ({ ok: false, status: 404, text: async () => "" }) }), /does not expose a compatible runtime catalog/);
+  await assert.rejects(discoverRemoteRuntimes({ ...base, fetchImpl: async () => ({ ok: false, status: 429, text: async () => "limited" }) }), /rate limit/);
+  await assert.rejects(discoverRemoteRuntimes({ ...base, fetchImpl: async () => ({ ok: true, text: async () => "not json" }) }), /invalid catalog JSON/);
+  await assert.rejects(discoverRemoteRuntimes({ ...base, fetchImpl: async () => ({ ok: true, text: async () => JSON.stringify({ runtimes: [] }) }) }), /Piston-style runtime list/);
+
+  const controller = new AbortController();
+  const canceled = discoverRemoteRuntimes({ ...base, signal: controller.signal, fetchImpl: (_url, { signal }) => new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true })) });
+  controller.abort();
+  await assert.rejects(canceled, { name: "AbortError" });
+  await assert.rejects(discoverRemoteRuntimes({ ...base, timeoutMs: 5, fetchImpl: (_url, { signal }) => new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true })) }), /timed out/);
 });
 
 test("remote executor returns output and a truthful process code", async () => {

@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { createRuntimeOrchestrator } from "../src/runtime/runtime-orchestrator.js";
 import { RuntimeRunController } from "../src/runtime/run-controller.js";
 
-function harness({ path = "index.html", content = "<h1>demo</h1>", buildCode = 0, pendingBuild = false, stdin = "", javascriptExitCode = 0 } = {}) {
+function harness({ path = "index.html", content = "<h1>demo</h1>", buildCode = 0, pendingBuild = false, stdin = "", javascriptExitCode = 0, projectState, pythonRunner = async () => 0 } = {}) {
   const entry = { path, kind: "file", content };
-  const state = { currentPath: path, settings: { runtimeLanguage: "auto", runtimeEndpoint: "http://localhost/executor" } };
+  const state = { currentPath: path, project: { workspaceState: projectState }, settings: { runtimeLanguage: "auto", runtimeEndpoint: "http://localhost/executor" } };
   const values = new Map([
     ["#stdin-input", { value: stdin }],
     ["#runtime-language", { value: "auto" }],
@@ -27,6 +27,7 @@ function harness({ path = "index.html", content = "<h1>demo</h1>", buildCode = 0
     previewBuildEntry: () => null,
     buildPreview: () => pendingBuild ? new Promise(() => {}) : Promise.resolve(buildCode),
     runJavaScriptInSandbox: async (request) => { events.push(["javascript", request]); return javascriptExitCode; },
+    runPythonInWorker: async (request) => { events.push(["python", request]); return pythonRunner(request); },
     isFile: (value) => value?.kind === "file",
     appendConsole: (message, type) => events.push(["output", message, type]),
     clearConsole: () => events.push("clear"),
@@ -71,4 +72,22 @@ test("JavaScript execution receives normalized program input from the terminal i
   const execution = events.find((event) => Array.isArray(event) && event[0] === "javascript")?.[1];
   assert.equal(execution.stdin, "first line\nsecond line");
   assert.equal(events.at(-1)[1], "Run completed");
+});
+
+test("Python execution restores the package manifest and workspace files in a recreated worker", async () => {
+  const packages = [{ name: "more-itertools==10.5.0", source: "micropip" }];
+  const entry = { path: "src/main.py", kind: "file", content: "import more_itertools" };
+  const { orchestrator, events } = harness({
+    path: entry.path,
+    content: entry.content,
+    stdin: "program input",
+    projectState: { pythonPackages: packages },
+    pythonRunner: async ({ files }) => { assert.deepEqual(files.map(({ path }) => path), ["src/main.py"]); return 0; }
+  });
+  await orchestrator.runActiveFile();
+  const request = events.find((event) => Array.isArray(event) && event[0] === "python")?.[1];
+  assert.deepEqual(request.packages, packages);
+  assert.deepEqual(request.files, [{ path: "src/main.py", content: entry.content }]);
+  assert.equal(request.stdin, "program input");
+  assert.ok(events.some((event) => Array.isArray(event) && event[0] === "status" && event[1] === "Run completed"));
 });

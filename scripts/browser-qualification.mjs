@@ -10,6 +10,7 @@ import { activatePreviewButton } from "./cdp-preview-interaction.mjs";
 const root = path.resolve("dist");
 const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".webmanifest": "application/manifest+json", ".svg": "image/svg+xml", ".wasm": "application/wasm" };
 const remoteRequests = [];
+const runtimeDiscoveryRequests = [];
 const serverSockets = new Set();
 let networkUnavailable = false;
 let serveUpdatedWorker = false;
@@ -17,6 +18,12 @@ const server = createServer(async (request, response) => {
   try {
     if (networkUnavailable) { response.destroy(); return; }
     const url = new URL(request.url, "http://localhost");
+    if (request.method === "GET" && url.pathname === "/runtimes") {
+      runtimeDiscoveryRequests.push({ method: request.method, url: url.pathname });
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify([{ language: "c", version: "1.2.3", aliases: [] }, { language: "rust", version: "1.9.0", aliases: [] }]));
+      return;
+    }
     if (request.method === "POST" && url.pathname === "/executor") {
       let raw = "";
       for await (const chunk of request) raw += chunk;
@@ -90,6 +97,8 @@ try {
   await waitFor(() => evaluate("Boolean(document.querySelector('#editor .cm-editor')) && document.querySelector('#status-message')?.textContent === 'Ready'"), Boolean, 25000);
   assert.equal(await evaluate("location.pathname"), "/Browser-IDE/", "app loads at the Pages repository subpath");
   assert.ok(await evaluate("document.querySelectorAll('#file-tree [role=treeitem]').length") > 0, "workspace tree renders");
+  const startupResources = await evaluate("performance.getEntriesByType('resource').map((entry)=>new URL(entry.name).pathname)");
+  assert.equal(startupResources.some((pathname) => /\/pyodide\/|typescript-|esbuild-.*\.wasm/.test(pathname)), false, "Python, TypeScript, and bundler runtimes stay out of initial startup");
 
   const viewports = [[1920, 1080], [1440, 900], [1280, 720], [1024, 768], [768, 1024], [390, 844]];
   const viewportResults = [];
@@ -111,6 +120,7 @@ try {
   await waitFor(() => evaluate("!document.querySelector('#settings-modal').hidden"), Boolean, 3000);
   await evaluate("document.querySelector('#editor-theme').value='light'; document.querySelector('#editor-font-size').value='17'; document.querySelector('#editor-tab-size').value='4'; document.querySelector('#editor-word-wrap').checked=true; document.querySelector('#editor-line-numbers').checked=false; document.querySelector('#workspace-editor-settings').checked=true; document.querySelector('[data-action=\"save-editor-settings\"]').click()");
   await waitFor(() => evaluate("document.querySelector('#editor .cm-editor')?.dataset.theme === 'light' && getComputedStyle(document.querySelector('#editor .cm-scroller')).fontSize === '17px'"), Boolean, 5000);
+  await waitFor(() => evaluate("document.querySelector('#status-message').textContent === 'Editor settings applied'"), Boolean, 5000);
   assert.equal(await evaluate("document.querySelector('#editor .cm-content').classList.contains('cm-lineWrapping')"), true, "word wrap preference affects the editor");
   assert.equal(await evaluate("Boolean(document.querySelector('#editor .cm-lineNumbers'))"), false, "line number preference affects the editor gutters");
   await command("Page.reload");
@@ -121,6 +131,23 @@ try {
   assert.equal(await evaluate("Boolean(document.querySelector('#editor .cm-lineNumbers'))"), false, "line number preference survives a real page reload");
   await evaluate("document.querySelector('[data-action=\"settings\"]')?.click(); document.querySelector('[data-action=\"editor-settings-reset\"]')?.click(); document.querySelector('#workspace-editor-settings').checked=false; document.querySelector('[data-action=\"save-editor-settings\"]').click()");
   await waitFor(() => evaluate("document.querySelector('#editor .cm-editor')?.dataset.theme === 'dark' && Boolean(document.querySelector('#editor .cm-lineNumbers'))"), Boolean, 5000);
+  await evaluate("document.querySelector('#shortcut-palette').value='Mod+K'; document.querySelector('#shortcut-palette').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#shortcut-run').value='Mod+K'; document.querySelector('#shortcut-run').dispatchEvent(new Event('input',{bubbles:true}))");
+  assert.match(await evaluate("document.querySelector('#shortcut-status').textContent"), /assigned to both/, "keyboard shortcut conflicts are reported before saving");
+  await evaluate("document.querySelector('#shortcut-run').value='Mod+Enter'; document.querySelector('#shortcut-run').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('[data-action=\"save-shortcuts\"]').click()");
+  await waitFor(() => evaluate("document.querySelector('#shortcut-status').textContent"), (message) => message === "Keyboard shortcuts saved.", 3000);
+  assert.deepEqual(await evaluate("JSON.parse(localStorage.getItem('browser-ide-keyboard-shortcuts'))"), { save: "Mod+S", export: "Mod+Shift+S", search: "Mod+Shift+F", palette: "Mod+K", run: "Mod+Enter", closeTab: "Mod+W" });
+  await command("Page.reload");
+  await waitFor(() => evaluate("Boolean(document.querySelector('#editor .cm-editor')) && document.querySelector('#status-message')?.textContent === 'Ready'"), Boolean, 20000);
+  await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Control", code: "ControlLeft", windowsVirtualKeyCode: 17, modifiers: 2 });
+  await command("Input.dispatchKeyEvent", { type: "keyDown", key: "k", code: "KeyK", windowsVirtualKeyCode: 75, modifiers: 2 });
+  await command("Input.dispatchKeyEvent", { type: "keyUp", key: "k", code: "KeyK", windowsVirtualKeyCode: 75, modifiers: 2 });
+  await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Control", code: "ControlLeft", windowsVirtualKeyCode: 17 });
+  await waitFor(() => evaluate("!document.querySelector('#command-palette').hidden"), Boolean, 3000);
+  await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await evaluate("document.querySelector('[data-action=\"settings\"]')?.click(); document.querySelector('[data-action=\"shortcuts-reset\"]').click()");
+  assert.equal(await evaluate("JSON.parse(localStorage.getItem('browser-ide-keyboard-shortcuts')).palette"), "Mod+P", "shortcut defaults can be restored and persist");
+  await evaluate("document.querySelector('[data-action=\"close-modal\"]')?.click()");
 
   await evaluate(`(() => {
     const makeFile = (name, data, type = "text/plain") => ({
@@ -140,6 +167,7 @@ try {
       const children = new Map();
       return {
         kind: "directory", name,
+        async isSameEntry(other) { return other === root; },
         async *entries() { yield* children.entries(); },
         async getDirectoryHandle(childName, options = {}) {
           let child = children.get(childName);
@@ -192,14 +220,20 @@ try {
   await waitFor(() => evaluate("document.querySelector('#project-name')?.textContent"), (name) => name === "Picker Fixture", 10000);
   assert.ok(await evaluate("document.querySelector('#file-tree [data-path=\"assets/logo.png\"]')"), "directory picker import reads nested files");
   assert.ok(await evaluate("document.querySelector('#file-tree [data-path=\"empty\"]')"), "directory picker import retains empty folders");
-  const importedBinary = await evaluate(`new Promise((resolve,reject)=>{const request=indexedDB.open('browser-ide-store',2);request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const tx=db.transaction('projects','readonly');const read=tx.objectStore('projects').get(localStorage.getItem('browser-ide-last-project'));read.onsuccess=()=>{const entry=read.result.entries.find((item)=>item.path==='assets/logo.png');resolve(entry.content instanceof Uint8Array?[...entry.content]:null)};read.onerror=()=>reject(read.error)}})`);
+  const importedBinary = await evaluate(`new Promise((resolve,reject)=>{const request=indexedDB.open('browser-ide-store');request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const tx=db.transaction('projects','readonly');const read=tx.objectStore('projects').get(localStorage.getItem('browser-ide-last-project'));read.onsuccess=()=>{const entry=read.result.entries.find((item)=>item.path==='assets/logo.png');resolve(entry.content instanceof Uint8Array?[...entry.content]:null)};read.onerror=()=>reject(read.error)}})`);
   assert.deepEqual(importedBinary, [0, 255, 1], "directory picker imports binary bytes without decoding them as text");
-  await evaluate("window.__pickerFixture.getFileHandle('orphan.txt',{create:true}).then((handle)=>{handle.data='remove me';handle.type='text/plain'})");
-  await evaluate("window.confirm=()=>true; document.querySelector('[data-action=\"save-project\"]')?.click()");
+  await evaluate("window.__pickerFixture.getDirectoryHandle('assets').then((folder)=>folder.getFileHandle('logo.png')).then((handle)=>{handle.data=new Uint8Array([9,8,7])}); window.__pickerFixture.getFileHandle('orphan.txt',{create:true}).then((handle)=>{handle.data='keep me';handle.type='text/plain'})");
+  await evaluate("window.__confirmMessages=[]; window.confirm=(message)=>{window.__confirmMessages.push(message);return window.__confirmMessages.length>1}; document.querySelector('[data-action=\"save-project\"]')?.click()");
+  try { await waitFor(() => evaluate("document.querySelector('#status-message').textContent"), (status) => status.includes("paused for conflicts"), 5000); }
+  catch { throw new Error(`Host conflict prompt failed: ${JSON.stringify(await evaluate("({status:document.querySelector('#status-message').textContent,confirmMessages:window.__confirmMessages,output:document.querySelector('#console-output').textContent,workspaceState:window.__appState?.project?.workspaceState,pickerCalls:window.__pickerCalls})"))}`); }
+  assert.match(await evaluate("window.__confirmMessages[0]"), /host files differ/i, "changed host-file contents are reported before any write");
+  const externalBytes = await evaluate("window.__pickerFixture.getDirectoryHandle('assets').then((folder)=>folder.getFileHandle('logo.png')).then((handle)=>handle.getFile()).then(async(file)=>[...new Uint8Array(await file.arrayBuffer())])");
+  assert.deepEqual(externalBytes, [9, 8, 7], "canceling a conflict leaves external host edits intact");
+  await evaluate("document.querySelector('[data-action=\"save-project\"]')?.click()");
   await waitFor(() => evaluate("document.querySelector('#status-message').textContent"), (status) => status.includes("Workspace synced to selected folder"), 10000);
-  const synced = await evaluate(`(async()=>{const image=await window.__pickerFixture.getDirectoryHandle("assets").then((folder)=>folder.getFileHandle("logo.png")).then((handle)=>handle.getFile()).then((value)=>value.arrayBuffer());const saved=await new Promise((resolve,reject)=>{const request=indexedDB.open('browser-ide-store',2);request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const tx=db.transaction('projects','readonly');const read=tx.objectStore('projects').get(localStorage.getItem('browser-ide-last-project'));read.onsuccess=()=>resolve(read.result.entries.find((item)=>item.path==='assets/logo.png').content);read.onerror=()=>reject(read.error)}});let stale=true;try{await window.__pickerFixture.getFileHandle("orphan.txt")}catch{stale=false}return {bytes:[...new Uint8Array(image)],savedType:typeof saved,savedPrefix:typeof saved==='string'?saved.slice(0,8):[...saved.slice(0,8)],savedLength:typeof saved==='string'?saved.length:saved.length,stale}})()`);
+  const synced = await evaluate(`(async()=>{const image=await window.__pickerFixture.getDirectoryHandle("assets").then((folder)=>folder.getFileHandle("logo.png")).then((handle)=>handle.getFile()).then((value)=>value.arrayBuffer());const saved=await new Promise((resolve,reject)=>{const request=indexedDB.open('browser-ide-store');request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const tx=db.transaction('projects','readonly');const read=tx.objectStore('projects').get(localStorage.getItem('browser-ide-last-project'));read.onsuccess=()=>resolve(read.result.entries.find((item)=>item.path==='assets/logo.png').content);read.onerror=()=>reject(read.error)}});const orphan=await window.__pickerFixture.getFileHandle("orphan.txt").then((handle)=>handle.getFile()).then((file)=>file.text());return {bytes:[...new Uint8Array(image)],savedType:typeof saved,savedPrefix:typeof saved==='string'?saved.slice(0,8):[...saved.slice(0,8)],savedLength:typeof saved==='string'?saved.length:saved.length,orphan}})()`);
   assert.deepEqual(synced.bytes, [0, 255, 1], `binary data survives browser picker import and folder synchronization; state=${JSON.stringify(synced)}`);
-  assert.equal(synced.stale, false, "confirmed synchronization removes stale files");
+  assert.equal(synced.orphan, "keep me", "untracked host files are never deleted as stale");
   assert.ok(await evaluate("window.__pickerCalls.includes('read') && window.__pickerCalls.includes('readwrite')"), "folder picker is invoked with read and readwrite permissions");
 
   await evaluate("document.querySelector('[data-action=\"settings\"]')?.click()");
@@ -222,6 +256,44 @@ try {
   await createTemplateProject("Browser Qualification", "html");
   await delay(250);
   assert.ok(await evaluate("document.querySelector('#file-tree [data-path=\"src/main.js\"]')"), "HTML template creates a local JavaScript entry file");
+  await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"index.html\"]')?.click()");
+  await waitFor(() => evaluate("Boolean(document.querySelector('.cm-editor'))"), Boolean, 5000);
+  await replaceEditor('<!doctype html><html><head><title>Qualification Home</title><link rel="stylesheet" href="./style.css"></head><body><h1>Home page</h1><a id="about-link" href="pages/about.html">About</a></body></html>');
+  await waitFor(() => evaluate("document.querySelector('#status-message').textContent === 'Saved locally'"), Boolean, 10000);
+  await createWorkspaceFile("pages/about.html", '<!doctype html><html><head><title>Qualification About</title><link rel="stylesheet" href="../style.css"></head><body><h1>About page</h1><img id="local-mark" src="../assets/mark.svg"><a id="home-link" href="/index.html">Home</a></body></html>');
+  await createWorkspaceFile("assets/mark.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>');
+  await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"index.html\"]')?.click(); document.querySelector('[data-action=\"run\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("Qualification Home"), 10000);
+  await evaluate("(()=>{const viewport=document.querySelector('#preview-viewport'); viewport.value='mobile'; viewport.dispatchEvent(new Event('change',{bubbles:true}))})()");
+  assert.deepEqual(await evaluate("({mode:document.querySelector('.preview-frame-wrap').dataset.viewport,width:document.querySelector('#preview-frame').style.width,height:document.querySelector('#preview-frame').style.height})"), { mode: "mobile", width: "390px", height: "844px" }, "mobile simulation sets the preview frame's real CSS viewport");
+  await evaluate("(()=>{const viewport=document.querySelector('#preview-viewport'); viewport.value='custom'; viewport.dispatchEvent(new Event('change',{bubbles:true})); const width=document.querySelector('#preview-viewport-width'); const height=document.querySelector('#preview-viewport-height'); width.value='640'; height.value='900'; width.dispatchEvent(new Event('change',{bubbles:true}))})()");
+  assert.equal(await evaluate("document.querySelector('#preview-frame').style.width"), "640px", "custom preview dimensions affect iframe layout");
+  assert.equal(await evaluate("JSON.parse(localStorage.getItem('browser-ide-preview-preferences')).width"), 640, "custom preview dimensions persist locally");
+  await evaluate("document.querySelector('[data-action=\"settings\"]')?.click()");
+  await waitFor(() => evaluate("!document.querySelector('#settings-modal').hidden"), Boolean, 3000);
+  await evaluate("document.querySelector('[data-action=\"reset-preview-viewport\"]')?.click()");
+  assert.equal(await evaluate("document.querySelector('#preview-viewport').value"), "responsive", "settings restore resets the persisted preview viewport");
+  await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await waitFor(() => evaluate("document.querySelector('#modal-backdrop').hidden"), Boolean, 3000);
+  await evaluatePreview("document.querySelector('#about-link').click()");
+  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("Qualification About"), 10000);
+  assert.equal(await evaluate("document.querySelector('[data-action=\"preview-back\"]').disabled"), false, "local page navigation enables preview Back");
+  const aboutPage = await evaluatePreview("({heading:document.querySelector('h1')?.textContent,imageWidth:document.querySelector('#local-mark')?.naturalWidth,bodyColor:getComputedStyle(document.body).color})");
+  assert.deepEqual(aboutPage, { heading: "About page", imageWidth: 8, bodyColor: "rgb(35, 49, 92)" }, "nested local navigation resolves the page, stylesheet, and SVG asset");
+  await evaluate("document.querySelector('[data-action=\"preview-back\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("Qualification Home"), 10000);
+  await evaluate("document.querySelector('[data-action=\"preview-forward\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("Qualification About"), 10000);
+  await evaluatePreview("document.querySelector('#home-link').click()");
+  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("Qualification Home"), 10000);
+  assert.equal(await evaluate("document.querySelector('[data-action=\"preview-back\"]').disabled"), false, "root-relative links are included in preview history");
+  await evaluate("document.querySelector('[data-action=\"preview-back\"]')?.click(); document.querySelector('[data-action=\"refresh-preview\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("Qualification About"), 10000);
+  await evaluate("document.querySelector('#preview-viewport').value='responsive'; document.querySelector('#preview-viewport').dispatchEvent(new Event('change',{bubbles:true}))");
+  assert.equal(await evaluate("document.querySelector('.preview-frame-wrap').classList.contains('simulated-viewport')"), false, "Responsive mode returns the preview to the panel size");
+  await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"src/main.js\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#breadcrumbs').textContent.includes('src/main.js')"), Boolean, 5000);
   await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Control", code: "ControlLeft", windowsVirtualKeyCode: 17, modifiers: 2 });
   await command("Input.dispatchKeyEvent", { type: "keyDown", key: "p", code: "KeyP", windowsVirtualKeyCode: 80, modifiers: 2 });
   await command("Input.dispatchKeyEvent", { type: "keyUp", key: "p", code: "KeyP", windowsVirtualKeyCode: 80, modifiers: 2 });
@@ -294,7 +366,36 @@ try {
   assert.ok(pythonResult.output.includes("exited with code 0"), `Python worker did not run the multi-file program: ${pythonResult.label} | ${pythonResult.output}`);
   assert.match(await evaluate("document.querySelector('#console-output').textContent"), /42/, "Python imports a sibling workspace module after a canceled infinite loop");
 
-  await evaluate(`document.querySelector('[data-right-tab="runtime"]')?.click(); const endpoint=document.querySelector('#runtime-endpoint'); endpoint.value='http://127.0.0.1:${server.address().port}/executor'; endpoint.dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('[data-action="save-runtime"]')?.click()`);
+  await evaluate("document.querySelector('[data-right-tab=\"runtime\"]')?.click(); document.querySelector('[data-action=\"python-list-packages\"]')?.click()");
+  const packageIndex = await waitFor(() => evaluate("document.querySelector('#python-package-output').textContent"), (message) => message.startsWith("Found ") || message.includes("Could not load"), 30000);
+  assert.match(packageIndex, /^Found \d+ packages/, `supported Pyodide package discovery failed: ${packageIndex}`);
+  await evaluate("document.querySelector('#python-package-source').value='micropip'; document.querySelector('#python-package-name').value='more-itertools==10.5.0'; document.querySelector('[data-action=\"python-add-package\"]')?.click()");
+  const packageInstall = await waitFor(() => evaluate("({status:document.querySelector('#python-package-output').textContent,label:document.querySelector('#runtime-label').textContent,requirements:document.querySelector('#python-package-list').textContent})"), (result) => result.status.includes("Installed and pinned more-itertools==10.5.0") || result.label.includes("install failed") || result.status.includes("canceled"), 180000);
+  assert.ok(packageInstall.status.includes("Installed and pinned more-itertools==10.5.0"), `micropip package installation failed: ${packageInstall.status}`);
+  assert.match(packageInstall.requirements, /more-itertools==10\.5\.0/);
+  const cachedPackageResources = await evaluate("caches.open('browser-ide-external').then(async(cache)=>(await cache.keys()).map((request)=>request.url))");
+  assert.ok(cachedPackageResources.some((url) => url.includes("cdn.jsdelivr.net/pyodide/v0.26.2/full/micropip-0.6.0-py3-none-any.whl")), "optional Pyodide package wheels are cached after use");
+  assert.ok(cachedPackageResources.some((url) => url.includes("more_itertools")), "the micropip wheel is cached by the service worker when the package source permits it");
+  const packageManifest = await evaluate(`new Promise((resolve,reject)=>{const projectId=localStorage.getItem('browser-ide-last-project');const request=indexedDB.open('browser-ide-store');request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const tx=db.transaction('settings','readonly');const read=tx.objectStore('settings').get('browser-ide-workspace-state:'+projectId);read.onsuccess=()=>resolve(read.result?.value?.pythonPackages);read.onerror=()=>reject(read.error)}})`);
+  assert.deepEqual(packageManifest, [{ name: "more-itertools==10.5.0", source: "micropip" }], "Python package requirements persist in the active workspace");
+
+  await evaluate("document.querySelector('[data-panel=\"explorer\"]')?.click(); document.querySelector('#file-tree .tree-row[data-path=\"src/main.py\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#current-language').textContent === 'Python'"), Boolean, 10000);
+  await replaceEditor("while True:\n    pass\n");
+  await evaluate("document.querySelector('[data-action=\"run\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#runtime-label').textContent.startsWith('Running Python:')"), Boolean, 30000);
+  await evaluate("document.querySelector('[data-action=\"stop-run\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#runtime-label').textContent === 'Stopped'"), Boolean, 5000);
+  await replaceEditor("import more_itertools\nprint(list(more_itertools.windowed([1, 2, 3], 2)))\n");
+  await evaluate("document.querySelector('[data-action=\"run\"]')?.click()");
+  const restoredPackage = await waitFor(() => evaluate("({label:document.querySelector('#runtime-label').textContent,output:document.querySelector('#console-output').textContent})"), (result) => result.output.includes("(1, 2)") || result.label.startsWith("Exit "), 120000);
+  assert.match(restoredPackage.output, /\(1, 2\).+\(2, 3\)/, `pinned micropip package did not restore in a fresh worker: ${restoredPackage.label} | ${restoredPackage.output}`);
+
+  await evaluate(`document.querySelector('[data-right-tab="runtime"]')?.click(); const endpoint=document.querySelector('#runtime-endpoint'); endpoint.value='http://127.0.0.1:${server.address().port}/executor'; endpoint.dispatchEvent(new Event('input',{bubbles:true})); const catalog=document.querySelector('#runtime-catalog-endpoint'); catalog.value='http://127.0.0.1:${server.address().port}/runtimes'; catalog.dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('[data-action="save-runtime"]')?.click(); document.querySelector('[data-action="discover-runtimes"]')?.click()`);
+  await waitFor(() => evaluate("document.querySelector('#runtime-discovery-status').textContent"), (status) => status.includes("Connected to"), 5000);
+  assert.deepEqual(runtimeDiscoveryRequests, [{ method: "GET", url: "/runtimes" }], "runtime discovery uses an explicit GET request without project files");
+  await evaluate("const language=document.querySelector('#runtime-language'); language.value='c'; language.dispatchEvent(new Event('change',{bubbles:true})); document.querySelector('#runtime-version').value='1.2.3'; document.querySelector('[data-action=\"save-runtime\"]')?.click()");
+  assert.equal(await evaluate("[...document.querySelector('#runtime-version-options').options].some((option)=>option.value==='1.2.3')"), true, "provider versions populate the selected language suggestions");
   await evaluate("window.prompt=()=> 'examples/main.c'; document.querySelector('[data-action=\"new-file\"]')?.click()");
   await waitFor(() => evaluate("document.querySelector('#current-language').textContent"), (language) => language === "C", 10000);
   await waitFor(() => evaluate("Boolean(document.querySelector('.cm-editor'))"), Boolean, 10000);
@@ -306,6 +407,7 @@ try {
   await waitFor(() => evaluate("document.querySelector('#console-output').textContent"), (output) => output.includes("local remote result"), 10000);
   assert.equal(remoteRequests.length, 1, "confirmed remote run reaches only the local controlled executor");
   assert.equal(remoteRequests[0].language, "c");
+  assert.equal(remoteRequests[0].version, "1.2.3", "the discovered provider version reaches the execution request");
   assert.equal(remoteRequests[0].files[0].name, "examples/main.c");
   assert.match(remoteRequests[0].files[0].content, /puts\("fixture"\)/);
   await evaluate("document.querySelector('[data-action=\"toggle-preview-panel\"]')?.click()");
@@ -350,19 +452,19 @@ try {
   await secondPage.replaceEditor("const tabEdit = 'tab two conflicting';\n");
   await waitFor(() => secondPage.evaluate("!document.querySelector('#conflict-save-copy').hidden"), Boolean, 15000);
   assert.match(await secondPage.evaluate("document.querySelector('#status-message').textContent"), /changed in another tab/);
-  const originalText = await secondPage.evaluate(`new Promise((resolve,reject)=>{const request=indexedDB.open('browser-ide-store',2);request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const tx=db.transaction('projects','readonly');const read=tx.objectStore('projects').get('${originalProjectId}');read.onsuccess=()=>resolve(read.result.entries.find((entry)=>entry.path==='src/main.js').content);read.onerror=()=>reject(read.error)}})`);
+  const originalText = await secondPage.evaluate(`new Promise((resolve,reject)=>{const request=indexedDB.open('browser-ide-store');request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const tx=db.transaction('projects','readonly');const read=tx.objectStore('projects').get('${originalProjectId}');read.onsuccess=()=>resolve(read.result.entries.find((entry)=>entry.path==='src/main.js').content);read.onerror=()=>reject(read.error)}})`);
   assert.match(originalText, /tab one persisted/, "the first live tab's write remains in the project");
   assert.doesNotMatch(originalText, /tab two conflicting/, "the stale live tab cannot overwrite the first tab");
   await secondPage.evaluate("document.querySelector('#conflict-save-copy').click()");
   await waitFor(() => secondPage.evaluate("document.querySelector('#status-message').textContent.includes('separate project')"), Boolean, 10000);
   const recoveryProjectId = await secondPage.evaluate("localStorage.getItem('browser-ide-last-project')");
   assert.notEqual(recoveryProjectId, originalProjectId, "conflicting edits are kept under a distinct project id");
-  const copyText = await secondPage.evaluate(`new Promise((resolve,reject)=>{const request=indexedDB.open('browser-ide-store',2);request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const tx=db.transaction('projects','readonly');const read=tx.objectStore('projects').get('${recoveryProjectId}');read.onsuccess=()=>resolve(read.result.entries.find((entry)=>entry.path==='src/main.js').content);read.onerror=()=>reject(read.error)}})`);
+  const copyText = await secondPage.evaluate(`new Promise((resolve,reject)=>{const request=indexedDB.open('browser-ide-store');request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const tx=db.transaction('projects','readonly');const read=tx.objectStore('projects').get('${recoveryProjectId}');read.onsuccess=()=>resolve(read.result.entries.find((entry)=>entry.path==='src/main.js').content);read.onerror=()=>reject(read.error)}})`);
   assert.match(copyText, /tab two conflicting/, "the second tab's edits are retained in the conflict copy");
 
   await secondPage.replaceEditor("const crashRecovery = 'recovered after closing the tab';\n");
   await waitFor(() => secondPage.evaluate(`Object.keys(localStorage).some((key)=>key.startsWith('browser-ide-recovery:${recoveryProjectId}:'))`), Boolean, 5000);
-  const beforeCrash = await secondPage.evaluate(`new Promise((resolve,reject)=>{const request=indexedDB.open('browser-ide-store',2);request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const tx=db.transaction(['projects','recovery'],'readonly');const projectRequest=tx.objectStore('projects').get('${recoveryProjectId}');let project;let recoveries;projectRequest.onsuccess=()=>project=projectRequest.result;const recoveryRequest=tx.objectStore('recovery').getAll();recoveryRequest.onsuccess=()=>recoveries=recoveryRequest.result;tx.oncomplete=()=>resolve({source:project.entries.find((entry)=>entry.path==='src/main.js').content,revision:project.workspaceState.recoveryRevision,recovery:recoveries.find((item)=>item.projectId==='${recoveryProjectId}')?.revision})}})`);
+  const beforeCrash = await secondPage.evaluate(`new Promise((resolve,reject)=>{const request=indexedDB.open('browser-ide-store');request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const tx=db.transaction(['projects','recovery'],'readonly');const projectRequest=tx.objectStore('projects').get('${recoveryProjectId}');let project;let recoveries;projectRequest.onsuccess=()=>project=projectRequest.result;const recoveryRequest=tx.objectStore('recovery').getAll();recoveryRequest.onsuccess=()=>recoveries=recoveryRequest.result;tx.oncomplete=()=>resolve({source:project.entries.find((entry)=>entry.path==='src/main.js').content,revision:project.workspaceState.recoveryRevision,recovery:recoveries.find((item)=>item.projectId==='${recoveryProjectId}')?.revision})}})`);
   assert.match(beforeCrash.source, /tab two conflicting/, "the unsaved edit has not reached the primary project before the crash");
   assert.ok(beforeCrash.recovery > beforeCrash.revision, "the recovery journal is newer than the primary project");
   // Crash the renderer without awaiting the Page.crash protocol response; that
@@ -377,17 +479,17 @@ try {
   const recoveryPage = recoveryTarget.page;
   try { await waitFor(() => recoveryPage.evaluate("!document.querySelector('#recovery-modal').hidden"), Boolean, 10000); }
   catch {
-    const recoveryState = await recoveryPage.evaluate(`(async()=>{const projectId=localStorage.getItem('browser-ide-last-project');const data=await new Promise((resolve,reject)=>{const request=indexedDB.open('browser-ide-store',2);request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const tx=db.transaction(['projects','recovery'],'readonly');const projectRequest=tx.objectStore('projects').get(projectId);let project;let recoveries;projectRequest.onsuccess=()=>project=projectRequest.result;const recoveryRequest=tx.objectStore('recovery').getAll();recoveryRequest.onsuccess=()=>recoveries=recoveryRequest.result;tx.oncomplete=()=>resolve({project,recoveries});tx.onerror=()=>reject(tx.error)}});return {keys:Object.keys(localStorage).filter((key)=>key.startsWith('browser-ide-recovery:')),projectId,workspaceState:data.project.workspaceState,source:data.project.entries.find((entry)=>entry.path==='src/main.js').content,recoveries:data.recoveries.map((item)=>({key:item.key,tabId:item.tabId,revision:item.revision,baseUpdatedAt:item.baseUpdatedAt,projectId:item.projectId})),modalHidden:document.querySelector('#recovery-modal').hidden,status:document.querySelector('#status-message').textContent}})()`);
+    const recoveryState = await recoveryPage.evaluate(`(async()=>{const projectId=localStorage.getItem('browser-ide-last-project');const data=await new Promise((resolve,reject)=>{const request=indexedDB.open('browser-ide-store');request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const tx=db.transaction(['projects','recovery'],'readonly');const projectRequest=tx.objectStore('projects').get(projectId);let project;let recoveries;projectRequest.onsuccess=()=>project=projectRequest.result;const recoveryRequest=tx.objectStore('recovery').getAll();recoveryRequest.onsuccess=()=>recoveries=recoveryRequest.result;tx.oncomplete=()=>resolve({project,recoveries});tx.onerror=()=>reject(tx.error)}});return {keys:Object.keys(localStorage).filter((key)=>key.startsWith('browser-ide-recovery:')),projectId,workspaceState:data.project.workspaceState,source:data.project.entries.find((entry)=>entry.path==='src/main.js').content,recoveries:data.recoveries.map((item)=>({key:item.key,tabId:item.tabId,revision:item.revision,baseUpdatedAt:item.baseUpdatedAt,projectId:item.projectId})),modalHidden:document.querySelector('#recovery-modal').hidden,status:document.querySelector('#status-message').textContent}})()`);
     throw new Error(`Recovery UI did not appear: ${JSON.stringify(recoveryState)}`);
   }
   assert.match(await recoveryPage.evaluate("document.querySelector('#recovery-project-name').textContent"), /Browser Qualification/);
   await recoveryPage.evaluate("document.querySelector('[data-action=\"recovery-restore\"]').click()");
   try { await waitFor(() => recoveryPage.evaluate("document.querySelector('#editor .cm-content')?.textContent.includes('recovered after closing the tab')"), Boolean, 10000); }
   catch {
-    const restoredState = await recoveryPage.evaluate(`(async()=>{const projectId=localStorage.getItem('browser-ide-last-project');const request=indexedDB.open('browser-ide-store',2);const project=await new Promise((resolve,reject)=>{request.onerror=()=>reject(request.error);request.onsuccess=()=>{const read=request.result.transaction('projects','readonly').objectStore('projects').get('${recoveryProjectId}');read.onsuccess=()=>resolve(read.result);read.onerror=()=>reject(read.error)}});return {activeProjectId:projectId,source:project.entries.find((entry)=>entry.path==='src/main.js').content,editor:document.querySelector('#editor .cm-content')?.textContent,modalHidden:document.querySelector('#recovery-modal').hidden,status:document.querySelector('#status-message').textContent,console:document.querySelector('#console-output').textContent}})()`);
+    const restoredState = await recoveryPage.evaluate(`(async()=>{const projectId=localStorage.getItem('browser-ide-last-project');const request=indexedDB.open('browser-ide-store');const project=await new Promise((resolve,reject)=>{request.onerror=()=>reject(request.error);request.onsuccess=()=>{const read=request.result.transaction('projects','readonly').objectStore('projects').get('${recoveryProjectId}');read.onsuccess=()=>resolve(read.result);read.onerror=()=>reject(read.error)}});return {activeProjectId:projectId,source:project.entries.find((entry)=>entry.path==='src/main.js').content,editor:document.querySelector('#editor .cm-content')?.textContent,modalHidden:document.querySelector('#recovery-modal').hidden,status:document.querySelector('#status-message').textContent,console:document.querySelector('#console-output').textContent}})()`);
     throw new Error(`Recovery action did not restore the source: ${JSON.stringify(restoredState)}`);
   }
-  const recoveredText = await recoveryPage.evaluate(`new Promise((resolve,reject)=>{const request=indexedDB.open('browser-ide-store',2);request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const tx=db.transaction('projects','readonly');const read=tx.objectStore('projects').get('${recoveryProjectId}');read.onsuccess=()=>resolve(read.result.entries.find((entry)=>entry.path==='src/main.js').content);read.onerror=()=>reject(read.error)}})`);
+  const recoveredText = await recoveryPage.evaluate(`new Promise((resolve,reject)=>{const request=indexedDB.open('browser-ide-store');request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const tx=db.transaction('projects','readonly');const read=tx.objectStore('projects').get('${recoveryProjectId}');read.onsuccess=()=>resolve(read.result.entries.find((entry)=>entry.path==='src/main.js').content);read.onerror=()=>reject(read.error)}})`);
   assert.match(recoveredText, /recovered after closing the tab/, "crash recovery restores the complete unsaved source");
 
   await evaluate(`document.querySelector('#file-tree .tree-row[data-path="src/main.js"]')?.click()`);
@@ -529,7 +631,7 @@ console.log(total);
   const offlineTransportErrors = browserErrors.slice(offlineErrorStart);
   assert.deepEqual(appErrors, [], `browser emitted application errors before offline simulation: ${appErrors.join("; ")}`);
   assert.ok(offlineTransportErrors.every((error) => error.includes("net::ERR_FAILED")), `unexpected errors while simulating an origin outage: ${offlineTransportErrors.join("; ")}`);
-  console.log(JSON.stringify({ result: "PASS", browser: "Chromium", basePath: "/Browser-IDE/", viewports: viewportResults, checks: ["startup", "settings-persistence-after-reload", "responsive-overflow", "accessible-buttons", "dialog-focus-and-escape", "folder-picker-cancel-denial-import-binary-and-sync-adapter", "new-project-javascript-run-and-stdin", "runtime-error-and-problems-panel", "JavaScript-infinite-loop-stop", "Python-worker-infinite-loop-stop-and-recovery", "Python-multi-file-import", "remote-source-consent-and-local-controlled-executor", "workspace-search", "local-Git-init-stage-commit", "JavaScript-debugger-breakpoint-pause-resume-step-over-into-out-variables-exception-and-stop", "two-live-tab-save-conflict-and-copy", "crash-recovery-after-closing-a-tab", "service-worker-update-and-runtime-cache-migration", "service-worker-offline-reload", "Python-execution-from-cached-runtime-offline"], browserErrors: appErrors, expectedOfflineTransportErrors: offlineTransportErrors, limitation: "The native operating-system picker dialog is not opened by this adapter integration test." }, null, 2));
+  console.log(JSON.stringify({ result: "PASS", browser: "Chromium", basePath: "/Browser-IDE/", viewports: viewportResults, checks: ["startup", "lazy-runtime-initial-transfer", "settings-persistence-after-reload", "custom-shortcut-conflict-persistence-and-reset", "responsive-overflow", "accessible-buttons", "dialog-focus-and-escape", "multi-page-preview-relative-root-relative-history-refresh-local-assets-and-responsive-viewports", "folder-picker-cancel-denial-import-binary-and-sync-adapter", "new-project-javascript-run-and-stdin", "runtime-error-and-problems-panel", "JavaScript-infinite-loop-stop", "Python-worker-infinite-loop-stop-and-recovery", "Python-multi-file-import", "Python-micropip-package-install-persistence-cancellation-and-worker-restoration", "remote-runtime-discovery-version-selection-local-fixture", "remote-source-consent-and-local-controlled-executor", "workspace-search", "local-Git-init-stage-commit", "JavaScript-debugger-breakpoint-pause-resume-step-over-into-out-variables-exception-and-stop", "two-live-tab-save-conflict-and-copy", "crash-recovery-after-closing-a-tab", "service-worker-update-and-runtime-cache-migration", "service-worker-offline-reload", "Python-execution-from-cached-runtime-offline"], browserErrors: appErrors, expectedOfflineTransportErrors: offlineTransportErrors, limitation: "The native operating-system picker dialog is not opened by this adapter integration test." }, null, 2));
 } finally {
   socket?.close();
   browserControl?.socket.close();
@@ -567,6 +669,23 @@ async function replaceEditor(text) {
   await command("Input.insertText", { text });
 }
 
+async function createWorkspaceFile(path, contents) {
+  await evaluate(`window.prompt=()=>${JSON.stringify(path)}; document.querySelector('[data-action="new-file"]')?.click()`);
+  await waitFor(() => evaluate("document.querySelector('#breadcrumbs').textContent"), (breadcrumbs) => breadcrumbs.includes(path), 5000);
+  await waitFor(() => evaluate("Boolean(document.querySelector('.cm-editor'))"), Boolean, 5000);
+  await replaceEditor(contents);
+  await waitFor(() => evaluate("document.querySelector('#status-message').textContent === 'Saved locally'"), Boolean, 10000);
+}
+
+async function evaluatePreview(expression) {
+  const targets = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then((response) => response.json());
+  const frame = targets.find((target) => target.type === "iframe" && target.url === "about:srcdoc");
+  if (!frame?.webSocketDebuggerUrl) throw new Error(`The isolated preview target was not exposed by Chromium: ${JSON.stringify(targets.map(({ type, url }) => ({ type, url })))}`);
+  const preview = await connectToCdp(frame.webSocketDebuggerUrl, browserErrors);
+  try { return await preview.evaluate(expression); }
+  finally { preview.socket.close(); }
+}
+
 async function clickPreviewAtAppButton() {
   await activatePreviewButton(debugPort);
 }
@@ -583,7 +702,10 @@ async function waitFor(read, accept, timeoutMs) {
 
 async function createTemplateProject(name, template) {
   await evaluate("document.querySelector('[data-action=\"new-project\"]')?.click()");
-  await waitFor(() => evaluate("!document.querySelector('#new-project-modal').hidden"), Boolean, 5000);
+  await delay(100);
+  if (await evaluate("document.querySelector('#new-project-modal').hidden")) await evaluate("document.querySelector('[data-action=\"new-project\"]')?.click()");
+  await waitFor(() => evaluate("!document.querySelector('#new-project-modal').hidden"), Boolean, 5000)
+    .catch(async (error) => { throw new Error(`${error.message} New-project dialog state: ${JSON.stringify(await evaluate("({modal:document.querySelector('#new-project-modal')?.hidden,backdrop:document.querySelector('#modal-backdrop')?.hidden,button:document.querySelector('[data-action=\\\"new-project\\\"]')?.outerHTML,status:document.querySelector('#status-message')?.textContent,active:document.activeElement?.outerHTML?.slice(0,160),body:document.body.innerText.slice(0,400)})"))}; browser errors: ${browserErrors.slice(-5).join("; ")}`); });
   await evaluate(`(() => {
     const nameField = document.querySelector('#new-project-name');
     nameField.value = ${JSON.stringify(name)};

@@ -8,6 +8,85 @@ export const remoteLanguages = Object.freeze({
   php: { language: "php", version: "*" },
   shell: { language: "bash", version: "*" }
 });
+export const supportedRemoteLanguages = Object.freeze([...new Set(Object.values(remoteLanguages).map(({ language }) => language))]);
+
+export function deriveRuntimeCatalogEndpoint(endpoint) {
+  let url;
+  try { url = new URL(endpoint); }
+  catch { throw new Error("Enter a valid runtime catalog URL."); }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+    throw new Error("Runtime catalog URLs must use HTTP or HTTPS and cannot embed credentials.");
+  }
+  url.search = "";
+  url.hash = "";
+  const segments = url.pathname.split("/").filter(Boolean);
+  if (["execute", "run"].includes(segments.at(-1)?.toLowerCase())) segments[segments.length - 1] = "runtimes";
+  else segments.push("runtimes");
+  url.pathname = `/${segments.join("/")}`;
+  return url.href;
+}
+
+export async function discoverRemoteRuntimes({
+  endpoint,
+  catalogEndpoint = deriveRuntimeCatalogEndpoint(endpoint),
+  signal,
+  timeoutMs = 10_000,
+  fetchImpl = fetch
+}) {
+  let url;
+  try { url = new URL(catalogEndpoint); }
+  catch { throw new Error("Enter a valid runtime catalog URL."); }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+    throw new Error("Runtime catalog URLs must use HTTP or HTTPS and cannot embed credentials.");
+  }
+  if (signal?.aborted) throw new DOMException("Runtime discovery was canceled.", "AbortError");
+  const controller = new AbortController();
+  const abortFromCaller = () => controller.abort(signal.reason);
+  signal?.addEventListener("abort", abortFromCaller, { once: true });
+  let timedOut = false;
+  const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+  try {
+    const response = await fetchImpl(url.href, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      credentials: "omit",
+      cache: "no-store",
+      signal: controller.signal
+    });
+    const raw = await response.text();
+    if (!response.ok) {
+      const capability = response.status === 404 || response.status === 405 ? " This endpoint does not expose a compatible runtime catalog." : "";
+      const rateLimit = response.status === 429 ? " The provider rate limit was reached." : "";
+      throw new Error(`Runtime discovery returned HTTP ${response.status}.${rateLimit}${capability}`);
+    }
+    if (raw.length > 2_000_000) throw new Error("Runtime catalog response exceeded the 2 MB safety limit.");
+    let data;
+    try { data = JSON.parse(raw); }
+    catch { throw new Error("Runtime provider returned invalid catalog JSON."); }
+    if (!Array.isArray(data)) throw new Error("Runtime provider does not expose a compatible Piston-style runtime list.");
+    const runtimes = data.filter((item) => item && typeof item.language === "string" && typeof item.version === "string" && item.language.length <= 80 && item.version.length <= 80)
+      .map(({ language, version, aliases }) => ({
+        language: language.trim().toLowerCase(),
+        version: version.trim(),
+        aliases: Array.isArray(aliases) ? aliases.filter((alias) => typeof alias === "string" && alias.length <= 80).map((alias) => alias.trim().toLowerCase()) : []
+      })).filter(({ language, version }) => language && version);
+    if (data.length && !runtimes.length) throw new Error("Runtime provider returned no valid language/version records.");
+    const availableLanguages = supportedRemoteLanguages.filter((language) => runtimes.some((runtime) => runtime.language === language || runtime.aliases.includes(language)));
+    return {
+      runtimes,
+      supportedLanguages: availableLanguages,
+      capabilities: { runtimeListing: true, versionListing: true }
+    };
+  } catch (error) {
+    if (timedOut) throw new Error(`Runtime discovery timed out after ${Math.ceil(timeoutMs / 1000)} seconds.`, { cause: error });
+    if (signal?.aborted) throw new DOMException("Runtime discovery was canceled.", "AbortError");
+    if (error instanceof TypeError) throw new Error(`Could not connect to the runtime catalog. Check the URL, provider CORS support, and network connection. ${error.message}`, { cause: error });
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener("abort", abortFromCaller);
+  }
+}
 
 const LANGUAGE_EXTENSIONS = Object.freeze({
   c: new Set(["c", "h"]),

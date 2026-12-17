@@ -48,9 +48,15 @@ export class PythonWorkerRuntime {
     }
     if (message.type === "done") {
       this.#settle(job, null, Number.isInteger(message.exitCode) ? message.exitCode : 0);
+    } else if (message.type === "result") {
+      this.#settle(job, null, message.value);
     } else if (message.type === "failure") {
       const error = new Error(message.message || "Python execution failed.");
       if (message.name) error.name = message.name;
+      if (job.operation === "install-packages" && this.#worker === worker) {
+        worker.terminate();
+        this.#worker = null;
+      }
       this.#settle(job, error);
     }
   }
@@ -82,6 +88,7 @@ export class PythonWorkerRuntime {
     code,
     files = [],
     stdin = "",
+    packages = [],
     run,
     signal,
     isActive = () => true,
@@ -89,6 +96,27 @@ export class PythonWorkerRuntime {
     onLoading = () => {},
     timeoutMs = this.timeoutMs
   }) {
+    return this.#request("run", { entryPath, code, files, stdin: String(stdin), packages }, {
+      run, signal, isActive, onOutput, onLoading, timeoutMs
+    });
+  }
+
+  listPackages(options = {}) {
+    return this.#request("list-packages", {}, options);
+  }
+
+  installPackages(packages, options = {}) {
+    return this.#request("install-packages", { packages }, options);
+  }
+
+  #request(type, payload, {
+    run = null,
+    signal,
+    isActive = () => true,
+    onOutput = () => {},
+    onLoading = () => {},
+    timeoutMs = this.timeoutMs
+  } = {}) {
     if (this.#active) return Promise.reject(new Error("A Python process is already active."));
     if (signal?.aborted) return Promise.reject(abortError());
 
@@ -98,7 +126,7 @@ export class PythonWorkerRuntime {
 
     const id = ++this.#sequence;
     return new Promise((resolve, reject) => {
-      const job = { id, worker, run, signal, isActive, onOutput, onLoading, resolve, reject, timer: null };
+      const job = { id, worker, run, signal, isActive, onOutput, onLoading, resolve, reject, timer: null, operation: type };
       job.cancel = () => {
         if (this.#active !== job) return;
         this.#clearJob(job);
@@ -112,7 +140,8 @@ export class PythonWorkerRuntime {
         this.#clearJob(job);
         if (this.#worker === worker) this.#worker = null;
         worker.terminate();
-        const error = new Error(`Python runtime timed out after ${Math.round(timeoutMs / 1000)} seconds.`);
+        const label = type === "run" ? "Python runtime" : "Python package operation";
+        const error = new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)} seconds.`);
         error.name = "TimeoutError";
         reject(error);
       }, timeoutMs);
@@ -120,7 +149,7 @@ export class PythonWorkerRuntime {
       if (run) run.cancel = job.cancel;
       signal?.addEventListener("abort", job.abortFromSignal, { once: true });
       try {
-        worker.postMessage({ type: "run", runId: id, entryPath, code, files, stdin: String(stdin) });
+        worker.postMessage({ type, runId: id, ...payload });
       } catch (error) {
         this.#failWorker(worker, error);
       }

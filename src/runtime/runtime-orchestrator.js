@@ -11,6 +11,7 @@ export function createRuntimeOrchestrator({
   state, runtimeRuns, $, findEntry, workspaceEntries, syncEditorToFile, previewBuildEntry, buildPreview,
   isFile, appendConsole, clearConsole, setRuntimeLabel, setStatus, showOutputTab, updateRunControls,
   runJavaScriptInSandbox = defaultJavaScriptRunner,
+  runPythonInWorker = (request) => pythonRuntime.run(request),
   windowObject = window, performanceObject = performance
 }) {
   let browserBundler = null;
@@ -109,10 +110,11 @@ export function createRuntimeOrchestrator({
   }
 
   function runPython(entry, run) {
-    return pythonRuntime.run({
+    return runPythonInWorker({
       entryPath: entry.path,
       code: entry.content,
       files: workspaceEntries().filter((file) => file.kind === "file").map(({ path, content }) => ({ path, content })),
+      packages: state.project?.workspaceState?.pythonPackages || [],
       stdin: getStdin(),
       run,
       isActive: () => isRunActive(run),

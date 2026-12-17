@@ -1,7 +1,9 @@
 import { loadRuntimeSettings } from "../settings/runtime-settings.js";
 import { loadEditorSettings } from "../settings/editor-settings.js";
+import { loadKeyboardShortcuts } from "../settings/keyboard-shortcuts.js";
 
 export const DEFAULT_RUNTIME_ENDPOINT = "https://emkc.org/api/v2/piston/execute";
+export const DEFAULT_RUNTIME_CATALOG_ENDPOINT = "https://emkc.org/api/v2/piston/runtimes";
 export const MAX_IMPORTED_FILES = 2000;
 export const MAX_IMPORTED_ARCHIVE = 32 * 1024 * 1024;
 export const MAX_IMPORTED_BYTES = 100 * 1024 * 1024;
@@ -45,7 +47,8 @@ export function createAppState(storage) {
     clipboard: null,
     contextTargetPath: null,
     draggedPath: null,
-    settings: loadRuntimeSettings(storage, DEFAULT_RUNTIME_ENDPOINT),
+    settings: loadRuntimeSettings(storage, DEFAULT_RUNTIME_ENDPOINT, DEFAULT_RUNTIME_CATALOG_ENDPOINT),
+    keyboardShortcuts: loadKeyboardShortcuts(storage),
     globalEditorPreferences: loadEditorSettings(storage),
     editorPreferences: loadEditorSettings(storage)
   };

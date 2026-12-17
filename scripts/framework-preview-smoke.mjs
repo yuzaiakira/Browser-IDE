@@ -71,6 +71,20 @@ try {
   await evaluate("document.querySelector('[data-console-tab=\"problems\"]').click(); document.querySelector('#editor-problems [data-action=\"open-problem\"]')?.click()");
   await waitFor(() => evaluate("document.querySelector('#cursor-position').textContent"), (value) => value === "Ln 1, Col 15", 5000);
 
+  await createProject("TypeScript Diagnostics Smoke", "typescript");
+  await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"src/greeting.ts\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#breadcrumbs').innerText"), (path) => path.includes("src/greeting.ts"), 5000);
+  await evaluate("document.querySelector('#editor .cm-content')?.focus()");
+  await replaceEditorText(["export function greet(name: string): string {", "  return 42;", "}", ""].join(String.fromCharCode(10)));
+  await waitFor(() => evaluate("document.querySelector('#editor-problems').innerText"), (text) => text.includes("src/greeting.ts:2:") && text.includes("not assignable to type 'string'"), 20000)
+    .catch(async () => { throw new Error(`Semantic TypeScript diagnostic did not render: ${JSON.stringify(await evaluate("({problems:document.querySelector('#editor-problems').innerText,count:document.querySelector('#problem-count').textContent,status:document.querySelector('#status-message').textContent,output:document.querySelector('#console-output').innerText.slice(-1200),errors:document.querySelector('#runtime-label').textContent})"))}`); });
+  assert.equal(await evaluate("Boolean(document.querySelector('#editor .cm-lint-marker-error') && document.querySelector('#editor .cm-lintRange-error'))"), true, "TypeScript semantic errors mark the editor gutter and source range");
+  await evaluate("document.querySelector('#editor .cm-content')?.focus()");
+  await replaceEditorText(["export function greet(name: string): string {", "  return `${name.toUpperCase()} is running`;", "}", ""].join(String.fromCharCode(10)));
+  await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"index.html\"]')?.click(); document.querySelector('[data-action=\"run\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#console-output').innerText"), (text) => text.includes("TYPESCRIPT is running"), 15000)
+    .catch(async () => { throw new Error(`TypeScript compilation did not execute through its worker: ${JSON.stringify(await evaluate("({status:document.querySelector('#status-message').textContent,output:document.querySelector('#console-output').innerText.slice(-1200),problems:document.querySelector('#editor-problems').innerText})"))}`); });
+
   await createProject("React Framework Smoke", "react");
   await evaluate("document.querySelector('[data-panel=\"source\"]').click(); document.querySelector('#package-name').value='dayjs'; document.querySelector('#package-version').value='1.11.13'; document.querySelector('[data-action=\"add-package\"]').click()");
   await waitFor(() => evaluate("document.querySelector('#package-dependencies').innerText"), (text) => text.includes("dayjs") && text.includes("1.11.13"), 5000);
@@ -110,7 +124,7 @@ try {
   await clickFrameButton();
   await waitFor(() => evaluate("document.querySelector('#console-output').innerText"), (output) => output.includes("Clicks: 1"), 5000);
   assert.deepEqual(errors, [], `framework preview emitted browser errors: ${errors.join("; ")}`);
-  console.log("Chromium framework preview smoke passed: React and Vue render, React resolves dayjs from esm.sh, and both respond to clicks.");
+  console.log("Chromium framework preview smoke passed: TypeScript semantic diagnostics and worker compilation, plus React/Vue rendering and interaction with React resolving dayjs from esm.sh.");
 } finally {
   socket?.close();
   if (browser?.pid) {

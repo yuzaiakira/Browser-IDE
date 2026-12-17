@@ -235,7 +235,24 @@
 
           <div id="preview-view" class="right-view">
             <div class="preview-toolbar">
+              <span class="preview-navigation" aria-label="Preview page history">
+                <button class="icon-button small" data-action="preview-back" title="Back" aria-label="Back in preview history" disabled>‹</button>
+                <button class="icon-button small" data-action="preview-forward" title="Forward" aria-label="Forward in preview history" disabled>›</button>
+              </span>
               <span id="preview-address" class="preview-address"><i></i> browser-preview / local</span>
+              <label class="preview-viewport-label" for="preview-viewport">Viewport</label>
+              <select id="preview-viewport" class="preview-viewport-select" aria-label="Preview viewport">
+                <option value="responsive">Responsive</option>
+                <option value="desktop">Desktop 1280 × 800</option>
+                <option value="tablet">Tablet 768 × 1024</option>
+                <option value="mobile">Mobile 390 × 844</option>
+                <option value="custom">Custom</option>
+              </select>
+              <span id="preview-custom-fields" class="preview-custom-fields" hidden>
+                <input id="preview-viewport-width" type="number" min="320" max="1920" step="1" aria-label="Custom viewport width">
+                <span aria-hidden="true">×</span>
+                <input id="preview-viewport-height" type="number" min="320" max="1440" step="1" aria-label="Custom viewport height">
+              </span>
               <button class="icon-button small" data-action="refresh-preview" title="Refresh preview">↻</button>
             </div>
             <div class="preview-frame-wrap">
@@ -252,15 +269,32 @@
           </div>
 
           <div id="runtime-view" class="right-view" hidden>
+            <section class="runtime-card python-package-card" aria-label="Python package management">
+              <span class="eyebrow">Pyodide runtime</span>
+              <h3>Python packages</h3>
+              <p>Pyodide packages load from its pinned package CDN. Micropip installs compatible Python wheels from PyPI; native extensions are not guaranteed. First installs need network access.</p>
+              <label for="python-package-source">Package source</label>
+              <select id="python-package-source"><option value="pyodide">Pyodide supported package</option><option value="micropip">PyPI via micropip</option></select>
+              <label for="python-package-name">Package name</label>
+              <input id="python-package-name" list="python-package-options" type="text" autocomplete="off" spellcheck="false" placeholder="numpy or packaging==24.2" />
+              <datalist id="python-package-options"></datalist>
+              <div class="python-package-actions"><button class="outline-button" data-action="python-list-packages">Browse supported</button><button class="outline-button" data-action="python-add-package">Install</button><button id="python-package-cancel" class="outline-button" data-action="python-cancel-package" hidden>Cancel</button></div>
+              <div id="python-package-list" class="python-package-list"></div>
+              <div id="python-package-output" class="git-output" role="status" aria-live="polite"></div>
+            </section>
             <div class="runtime-card">
               <span class="eyebrow">Execution bridge</span>
               <h3>Run more languages</h3>
               <p>JavaScript and Python run in your browser. C, C++, Java, Go and Rust use the endpoint below.</p>
               <label for="runtime-endpoint">Remote executor endpoint</label>
               <input id="runtime-endpoint" type="url" spellcheck="false" value="https://emkc.org/api/v2/piston/execute" />
+              <label for="runtime-catalog-endpoint">Runtime catalog endpoint</label>
+              <input id="runtime-catalog-endpoint" type="url" spellcheck="false" value="https://emkc.org/api/v2/piston/runtimes" />
+              <div class="python-package-actions"><button class="outline-button" data-action="discover-runtimes">Discover provider runtimes</button><button class="outline-button" data-action="cancel-runtime-discovery" hidden>Cancel discovery</button></div>
+              <div id="runtime-discovery-status" class="runtime-discovery-status" role="status" aria-live="polite">Discovery sends a GET request to the endpoint above; it does not send workspace files.</div>
               <div class="runtime-fields">
                 <div><label for="runtime-language">Language</label><select id="runtime-language"><option value="auto">Auto from file</option><option value="c">C</option><option value="c++">C++</option><option value="java">Java</option><option value="go">Go</option><option value="rust">Rust</option><option value="ruby">Ruby</option><option value="bash">Bash</option></select></div>
-                <div><label for="runtime-version">Version</label><input id="runtime-version" type="text" spellcheck="false" value="*" placeholder="*" /></div>
+                <div><label for="runtime-version">Version</label><input id="runtime-version" list="runtime-version-options" type="text" spellcheck="false" value="*" placeholder="*" /><datalist id="runtime-version-options"></datalist></div>
               </div>
               <button class="outline-button full" data-action="save-runtime">Save endpoint</button>
               <div class="runtime-warning"><span>!</span> Only run code you trust when using a remote executor.</div>
@@ -313,6 +347,15 @@
           <label class="setting-row" for="editor-print-width"><span><strong>Formatter line width</strong><small>Preferred wrapping width for supported languages.</small></span><select id="editor-print-width"><option value="80">80 columns</option><option value="100">100 columns</option><option value="120">120 columns</option></select></label>
           <label class="setting-row" for="editor-single-quote"><span><strong>Single quotes</strong><small>Prefer single quotes in JavaScript and TypeScript.</small></span><input id="editor-single-quote" type="checkbox" /></label>
           <label class="setting-row" for="workspace-editor-settings"><span><strong>Workspace-specific</strong><small>Save these editor choices with this project.</small></span><input id="workspace-editor-settings" type="checkbox" /></label>
+          <div class="setting-row setting-shortcuts-heading"><div><strong>Keyboard shortcuts</strong><small>Use Mod for Ctrl on Windows/Linux and ⌘ on Apple devices. Conflicts and browser-reserved shortcuts are rejected.</small></div></div>
+          <label class="setting-row" for="shortcut-save"><span><strong>Save workspace</strong></span><input id="shortcut-save" type="text" autocomplete="off" spellcheck="false" /></label>
+          <label class="setting-row" for="shortcut-export"><span><strong>Export ZIP</strong></span><input id="shortcut-export" type="text" autocomplete="off" spellcheck="false" /></label>
+          <label class="setting-row" for="shortcut-search"><span><strong>Search workspace</strong></span><input id="shortcut-search" type="text" autocomplete="off" spellcheck="false" /></label>
+          <label class="setting-row" for="shortcut-palette"><span><strong>Command palette</strong></span><input id="shortcut-palette" type="text" autocomplete="off" spellcheck="false" /></label>
+          <label class="setting-row" for="shortcut-run"><span><strong>Run or stop active file</strong></span><input id="shortcut-run" type="text" autocomplete="off" spellcheck="false" /></label>
+          <label class="setting-row" for="shortcut-close-tab"><span><strong>Close active tab</strong></span><input id="shortcut-close-tab" type="text" autocomplete="off" spellcheck="false" /></label>
+          <div class="setting-row shortcut-settings-actions"><span id="shortcut-status" role="status" aria-live="polite">No shortcut conflicts.</span><button class="outline-button" data-action="shortcuts-reset">Restore shortcut defaults</button><button class="outline-button" data-action="save-shortcuts">Save shortcuts</button></div>
+          <div class="setting-row"><div><strong>Preview viewport</strong><small>Choose Responsive, Desktop, Tablet, Mobile, or custom dimensions from the Preview toolbar.</small></div><button class="outline-button" data-action="reset-preview-viewport">Restore</button></div>
           <div class="setting-row"><div><strong>Local persistence</strong><p>Projects, editor history, selection, and scroll positions stay in this browser.</p></div><span class="setting-state good">Enabled</span></div>
           <div class="setting-row"><div><strong>Remote execution</strong><p>Used only for languages that cannot run in the browser.</p></div><button class="link-button" data-action="open-runtime">Configure</button></div>
         </div>
@@ -333,7 +376,7 @@
       </section>
       <section id="help-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="help-title" hidden>
         <div class="modal-heading"><div><span class="eyebrow">Quick reference</span><h2 id="help-title">Keyboard shortcuts</h2></div><button class="icon-button" data-action="close-modal">×</button></div>
-        <div class="shortcut-list"><div><span>Save in browser</span><kbd>Ctrl / ⌘</kbd><kbd>S</kbd></div><div><span>Export ZIP</span><kbd>Ctrl / ⌘</kbd><kbd>Shift</kbd><kbd>S</kbd></div><div><span>Search workspace</span><kbd>Ctrl / ⌘</kbd><kbd>Shift</kbd><kbd>F</kbd></div><div><span>Command palette</span><kbd>Ctrl / ⌘</kbd><kbd>P</kbd></div><div><span>Run or stop active file</span><kbd>Ctrl / ⌘</kbd><kbd>Enter</kbd></div><div><span>Close active tab</span><kbd>Ctrl / ⌘</kbd><kbd>W</kbd></div></div>
+        <div class="shortcut-list"><div><span>Save in browser</span><kbd data-shortcut-display="save">Mod+S</kbd></div><div><span>Export ZIP</span><kbd data-shortcut-display="export">Mod+Shift+S</kbd></div><div><span>Search workspace</span><kbd data-shortcut-display="search">Mod+Shift+F</kbd></div><div><span>Command palette</span><kbd data-shortcut-display="palette">Mod+P</kbd></div><div><span>Run or stop active file</span><kbd data-shortcut-display="run">Mod+Enter</kbd></div><div><span>Close active tab</span><kbd data-shortcut-display="closeTab">Mod+W</kbd></div></div>
         <div class="modal-footer"><button class="outline-button" data-action="close-modal">Done</button></div>
       </section>
     </div>

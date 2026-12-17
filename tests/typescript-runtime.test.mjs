@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createTypeScriptTranspiler } from "../src/runtime/typescript-runtime.js";
+import { createTypeScriptTranspiler } from "../src/runtime/typescript-transpiler.js";
 
 function deferred() {
   let resolve;

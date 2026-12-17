@@ -128,14 +128,14 @@ function addWorkspaceImportMap(html, entries) {
   return `${tag}${html}`;
 }
 
-function previewPage(entries, activeEntry) {
+export function findPreviewPage(entries, activeEntry) {
   const activeLanguage = activeEntry ? extension(activeEntry.path) : "";
   const index = entries.find((entry) => ["index.html", "src/index.html"].includes(entry.path) && isFile(entry));
   return ["html", "htm"].includes(activeLanguage) ? activeEntry : index;
 }
 
 export function getPreviewDiagnostics(entries, activeEntry = null, { bundled = false } = {}) {
-  const page = previewPage(entries, activeEntry);
+  const page = findPreviewPage(entries, activeEntry);
   const html = page?.content || "";
   const diagnostics = new Set();
   const cssFiles = new Map();
@@ -230,7 +230,7 @@ function addPreviewSecurityBoundary(html, bridgeNonce, { allowRemoteModules = fa
   const scriptSources = ["'unsafe-inline'", ...(allowRemoteModules ? ["https://esm.sh", "https://cdn.esm.sh"] : [])].join(" ");
   const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${scriptSources}; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">`;
   const nonce = JSON.stringify(String(bridgeNonce || ""));
-  const bridge = `<script>(function(){const nonce=${nonce};const send=(type,message)=>parent.postMessage({source:"browser-ide-preview",nonce,type,message:String(message)},"*");for(const level of ["log","info","warn","error"]){const original=console[level];console[level]=(...args)=>{send(level,args.map(value=>value instanceof Error?(value.stack||value.message):String(value)).join(" "));original.apply(console,args)}}addEventListener("error",event=>send("error",event.error?.stack||event.message));addEventListener("unhandledrejection",event=>send("error",event.reason?.stack||event.reason));addEventListener("securitypolicyviolation",event=>send("warn","Preview blocked "+(event.blockedURI||event.violatedDirective)+" by its network policy"));addEventListener("load",()=>send("ready",document.title||"Preview"),{once:true})})();</script>`;
+  const bridge = `<script>(function(){const nonce=${nonce};const send=(type,message)=>parent.postMessage({source:"browser-ide-preview",nonce,type,message:String(message)},"*");for(const level of ["log","info","warn","error"]){const original=console[level];console[level]=(...args)=>{send(level,args.map(value=>value instanceof Error?(value.stack||value.message):String(value)).join(" "));original.apply(console,args)}}document.addEventListener("click",event=>{const anchor=event.target?.closest?.("a[href]");if(!anchor||anchor.hasAttribute("download")||(anchor.target&&anchor.target!=="_self"))return;const href=anchor.getAttribute("href");if(!href||href.startsWith("#")||/^(?:[a-z][a-z\\d+.-]*:|\\/\\/)/i.test(href))return;event.preventDefault();send("navigate",href)},true);addEventListener("error",event=>send("error",event.error?.stack||event.message));addEventListener("unhandledrejection",event=>send("error",event.reason?.stack||event.reason));addEventListener("securitypolicyviolation",event=>send("warn","Preview blocked "+(event.blockedURI||event.violatedDirective)+" by its network policy"));addEventListener("load",()=>send("ready",document.title||"Preview"),{once:true})})();</script>`;
   const head = /<head\b[^>]*>/i;
   if (head.test(html)) return html.replace(head, (value) => `${value}${policy}${bridge}`);
   if (/<html\b[^>]*>/i.test(html)) return html.replace(/<html\b[^>]*>/i, (value) => `${value}<head>${policy}${bridge}</head>`);

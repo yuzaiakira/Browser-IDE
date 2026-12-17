@@ -2,7 +2,7 @@ const VERSION = "browser-ide-v1.3.0";
 const APP_CACHE = `${VERSION}-app`;
 const EXTERNAL_CACHE = "browser-ide-external";
 const RUNTIME_CACHE = "browser-ide-runtime";
-const EXTERNAL_HOSTS = new Set(["cdn.jsdelivr.net", "esm.sh", "cdn.esm.sh"]);
+const EXTERNAL_HOSTS = new Set(["cdn.jsdelivr.net", "esm.sh", "cdn.esm.sh", "pypi.org", "files.pythonhosted.org"]);
 
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {

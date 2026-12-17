@@ -21,6 +21,16 @@ export default defineConfig({
     emptyOutDir: true
   },
   configureServer(server) {
+    server.middlewares.use("/typescript-libs", (request, response, next) => {
+      const file = decodeURIComponent(new URL(request.url || "/", "http://localhost").pathname).replace(/^\/+/, "");
+      if (!/^lib\.[a-z0-9.]+\.d\.ts$/i.test(file)) return next();
+      readFile(join(fileURLToPath(new URL("./node_modules/typescript/lib/", import.meta.url)), file)).then((contents) => {
+        response.statusCode = 200;
+        response.setHeader("content-type", "text/plain; charset=utf-8");
+        response.setHeader("cache-control", "no-cache");
+        response.end(contents);
+      }).catch(next);
+    });
     server.middlewares.use("/pyodide", (request, response, next) => {
       const file = decodeURIComponent(new URL(request.url || "/", "http://localhost").pathname).replace(/^\/+/, "");
       const mime = pyodideAssets.get(file);

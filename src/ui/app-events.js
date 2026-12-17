@@ -1,4 +1,6 @@
 /** Register DOM-to-application event routing without importing app state or modules. */
+import { matchesKeyboardShortcut } from "../settings/keyboard-shortcuts.js";
+
 export function registerApplicationEvents({
   $, $$, documentObject = document, windowObject = window, state, dialogManager, actions,
   runFileContextAction, closeFileContextMenu, setSidebarView, moveEntry,
@@ -64,6 +66,7 @@ export function registerApplicationEvents({
   $("#directory-input").addEventListener("change", (event) => importDirectoryFiles(event.target.files));
   $("#zip-input").addEventListener("change", (event) => event.target.files[0] && importZip(event.target.files[0]));
   $("#runtime-endpoint").value = state.settings.runtimeEndpoint;
+  $("#runtime-catalog-endpoint").value = state.settings.runtimeCatalogEndpoint || "";
   $("#runtime-language").value = state.settings.runtimeLanguage;
   $("#runtime-version").value = state.settings.runtimeVersion;
   ["search-query", "search-replace", "search-case", "search-word"].forEach((id) => {
@@ -84,8 +87,8 @@ export function registerApplicationEvents({
   windowObject.addEventListener("keydown", (event) => {
     if (dialogManager.handleKeydown(event)) return;
     if (event.key === "Escape" && !$("#command-palette").hidden) { closeCommandPalette(); return; }
-    const modifier = event.ctrlKey || event.metaKey;
     const treeRow = documentObject.activeElement.closest?.("#file-tree [role=treeitem]");
+    const modifier = event.ctrlKey || event.metaKey;
     if (modifier && treeRow && ["c", "x", "v"].includes(event.key.toLowerCase())) {
       event.preventDefault();
       if (event.key.toLowerCase() === "c") copyEntry(treeRow.dataset.path);
@@ -93,12 +96,21 @@ export function registerApplicationEvents({
       if (event.key.toLowerCase() === "v") pasteEntry(treeRow.dataset.path);
       return;
     }
-    if (!modifier) return;
-    if (event.key.toLowerCase() === "p") { event.preventDefault(); openCommandPalette(); return; }
-    if (event.key.toLowerCase() === "f" && event.shiftKey) { event.preventDefault(); setSidebarView("search"); return; }
-    if (event.key.toLowerCase() === "s") { event.preventDefault(); event.shiftKey ? exportProject() : saveWorkspace(); }
-    if (event.key === "Enter") { event.preventDefault(); runActiveFile(); }
-    if (event.key.toLowerCase() === "w") { event.preventDefault(); if (state.currentPath) closeFile(state.currentPath); }
+    const shortcuts = state.keyboardShortcuts || {};
+    const actionsForShortcut = [
+      ["save", () => saveWorkspace()],
+      ["export", () => exportProject()],
+      ["search", () => setSidebarView("search")],
+      ["palette", openCommandPalette],
+      ["run", runActiveFile],
+      ["closeTab", () => { if (state.currentPath) closeFile(state.currentPath); }]
+    ];
+    for (const [action, invoke] of actionsForShortcut) {
+      if (!matchesKeyboardShortcut(event, shortcuts[action], windowObject.navigator?.platform || "")) continue;
+      event.preventDefault();
+      invoke();
+      return;
+    }
   });
   documentObject.addEventListener("visibilitychange", () => {
     if (documentObject.visibilityState === "hidden" && state.project) saveWorkspace(true);
