@@ -37,7 +37,8 @@ test("preview controller builds, displays and reports the current workspace prev
   assert.deepEqual(calls.tabs, ["preview"]);
   assert.deepEqual(calls.previews, [[
     '<html><head><title>Built</title></head><body data-path="index.html" data-nonce="preview-1" data-output="true"></body></html>',
-    "Built"
+    "Built",
+    { path: "index.html", search: "", hash: "" }
   ]]);
   assert.deepEqual(calls.diagnosticsOptions, { bundled: true });
   assert.ok(calls.console.some(([message]) => message.includes("Built 1 modules")));
@@ -103,5 +104,26 @@ test("preview navigation resolves local pages and maintains back, forward, and b
   assert.equal(await controller.navigate("/elsewhere.html"), true, "root-relative links resolve from the project root");
   assert.equal(await controller.goForward(), false, "a new navigation drops the abandoned forward branch");
   assert.equal(await controller.navigate("https://example.com/"), false, "external destinations are not loaded as workspace pages");
-  assert.deepEqual(calls.history.at(-1), { path: "elsewhere.html", canGoBack: true, canGoForward: false });
+  assert.deepEqual(calls.history.at(-1), { path: "elsewhere.html", search: "", hash: "", canGoBack: true, canGoForward: false });
+});
+
+test("query and hash navigations remain in preview history and survive back, forward, and refresh", async () => {
+  const entries = [
+    { path: "index.html", kind: "file", content: '<h1 id="section">Home</h1><a href="?mode=compact#section">route</a>' },
+    { path: "about.html", kind: "file", content: '<h1 id="team">About</h1>' }
+  ];
+  const { controller, calls } = createHarness({ entries, buildPath: null, entryPath: "index.html" });
+  await controller.buildPreview(entries[0]);
+  assert.equal(await controller.navigate("?mode=compact#section"), true);
+  assert.equal(calls.previews.at(-1)[2].search, "?mode=compact");
+  assert.equal(calls.previews.at(-1)[2].hash, "#section");
+  assert.equal(await controller.navigate("about.html?from=home#team"), true);
+  assert.equal(await controller.goBack(), true);
+  assert.equal(calls.previews.at(-1)[2].path, "index.html");
+  assert.equal(calls.previews.at(-1)[2].search, "?mode=compact");
+  assert.equal(await controller.goForward(), true);
+  assert.equal(calls.previews.at(-1)[2].search, "?from=home");
+  assert.equal(calls.previews.at(-1)[2].hash, "#team");
+  await controller.refresh();
+  assert.equal(calls.previews.at(-1)[2].hash, "#team", "refresh preserves the current route state");
 });

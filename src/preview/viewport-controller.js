@@ -117,6 +117,7 @@ export function createPreviewViewportController({
 
   return {
     get preferences() { return { ...preferences }; },
+    setPreferences(next) { commit(next); },
     restoreDefaults() { commit(normalizePreviewPreferences()); },
     apply,
     destroy() {

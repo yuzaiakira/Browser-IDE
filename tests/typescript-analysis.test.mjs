@@ -47,6 +47,39 @@ test("TypeScript analysis catches a missing local import but treats unresolved n
   assert.equal(diagnostics.some((item) => /Cannot find module 'a-browser-package'/.test(item.message)), false, JSON.stringify(diagnostics));
 });
 
+test("language-service navigation resolves definitions, references, symbols, and cross-file rename locations", async () => {
+  const analyze = createTypeScriptWorkspaceAnalyzer(ts, await readDefaultLibraries());
+  const files = [
+    { path: "src/util.ts", kind: "file", content: "export function greet(name: string) { return name.toUpperCase(); }\n" },
+    { path: "src/main.ts", kind: "file", content: 'import { greet } from "./util";\nconst message = greet("hi");\nconsole.log(message);\n' },
+    { path: "src/View.tsx", kind: "file", content: 'import { greet } from "./util";\nexport const View = () => <h1>{greet("world")}</h1>;\n' },
+    { path: "src/legacy.js", kind: "file", content: 'import { greet } from "./util";\nconsole.log(greet("legacy"));\n' }
+  ];
+  const definitionOffset = files[1].content.indexOf("greet(\"hi") + 1;
+  const definitions = analyze.goToDefinition(files, "src/main.ts", definitionOffset);
+  assert.equal(definitions[0].path, "src/util.ts");
+  assert.equal(definitions[0].line, 1);
+
+  const symbolOffset = files[0].content.indexOf("greet") + 1;
+  const references = analyze.findReferences(files, "src/util.ts", symbolOffset);
+  assert.ok(references.some((item) => item.path === "src/main.ts"));
+  assert.ok(references.some((item) => item.path === "src/View.tsx"));
+  assert.ok(references.some((item) => item.path === "src/legacy.js"));
+
+  const rename = analyze.renameSymbol(files, "src/util.ts", symbolOffset);
+  assert.equal(rename.canRename, true);
+  assert.ok(rename.locations.some((item) => item.path === "src/main.ts"));
+  assert.ok(rename.locations.some((item) => item.path === "src/View.tsx"));
+  assert.ok(rename.locations.some((item) => item.path === "src/legacy.js"));
+
+  assert.ok(analyze.documentSymbols(files, "src/util.ts").some((item) => item.name === "greet"));
+  assert.ok(analyze.workspaceSymbols(files, "greet").some((item) => item.name === "greet" && item.path === "src/util.ts"));
+
+  files[0].content = "export function salute(name: string) { return name.toUpperCase(); }\n";
+  const updatedReferences = analyze.findReferences(files, "src/util.ts", files[0].content.indexOf("salute") + 1);
+  assert.equal(updatedReferences.some((item) => item.path === "src/main.ts"), false, "stale references are not returned after workspace edits");
+});
+
 test("TypeScript worker controller ignores stale analysis results and disposes pending work", async () => {
   const workers = [];
   const applied = [];

@@ -21,10 +21,11 @@ export function createPreviewController({
   let activeController = null;
   let browserBundler = null;
   let currentEntry = null;
+  let currentRoute = null;
   let history = [];
   let historyIndex = -1;
 
-  async function renderEntry(activeEntry, signal = null) {
+  async function renderEntry(activeEntry, route = null, signal = null) {
     activeController?.abort();
     const controller = new AbortController();
     activeController = controller;
@@ -53,11 +54,13 @@ export function createPreviewController({
       }
       if (controller.signal.aborted) return 1;
       state.previewNonce = uid();
-      const previewDocument = buildPreviewDocument(entries, activeEntry, output, state.previewNonce);
+      const activeRoute = route || { path: activeEntry?.path || "", search: "", hash: "" };
+      const previewDocument = buildPreviewDocument(entries, activeEntry, output, state.previewNonce, activeRoute);
       const previewTitle = parseDocument(previewDocument).title || fileName(activeEntry?.path || "local");
       switchRightTab("preview");
-      showPreview(previewDocument, previewTitle);
+      showPreview(previewDocument, previewTitle, activeRoute);
       currentEntry = findPreviewPage(entries, activeEntry) || activeEntry;
+      currentRoute = { path: currentEntry?.path || activeRoute.path, search: activeRoute.search || "", hash: activeRoute.hash || "" };
       for (const diagnostic of getPreviewDiagnostics(entries, activeEntry, { bundled: Boolean(output) })) {
         appendConsole(`Preview warning: ${diagnostic}`, "info");
       }
@@ -76,15 +79,18 @@ export function createPreviewController({
   function publishHistory() {
     updateHistory({
       path: currentEntry?.path || "",
+      search: currentRoute?.search || "",
+      hash: currentRoute?.hash || "",
       canGoBack: historyIndex > 0,
       canGoForward: historyIndex >= 0 && historyIndex < history.length - 1
     });
   }
 
   async function buildPreview(activeEntry, signal = null) {
-    const result = await renderEntry(activeEntry, signal);
+    const result = await renderEntry(activeEntry, null, signal);
     if (result === 0) {
-      history = currentEntry?.path ? [currentEntry.path] : [];
+      currentRoute = { path: currentEntry?.path || "", search: "", hash: "" };
+      history = currentRoute.path ? [{ ...currentRoute }] : [];
       historyIndex = history.length - 1;
       publishHistory();
     }
@@ -94,19 +100,19 @@ export function createPreviewController({
   async function navigate(href) {
     if (!currentEntry) return false;
     const route = resolveWorkspacePage(workspaceEntries(), currentEntry.path, href);
-    if (!route || route.path === currentEntry.path) return false;
-    if (await renderEntry(route.entry) !== 0) return false;
-    history = [...history.slice(0, historyIndex + 1), route.path];
+    if (!route || (route.path === currentRoute?.path && route.search === currentRoute.search && route.hash === currentRoute.hash)) return false;
+    if (await renderEntry(route.entry, route) !== 0) return false;
+    history = [...history.slice(0, historyIndex + 1), { path: route.path, search: route.search, hash: route.hash }];
     historyIndex = history.length - 1;
     publishHistory();
     return true;
   }
 
   async function moveHistory(nextIndex) {
-    const path = history[nextIndex];
-    if (!path) return false;
-    const entry = workspaceEntries().find((item) => item.path === path && item.kind === "file");
-    if (!entry || await renderEntry(entry) !== 0) return false;
+    const route = history[nextIndex];
+    if (!route) return false;
+    const entry = workspaceEntries().find((item) => item.path === route.path && item.kind === "file");
+    if (!entry || await renderEntry(entry, route) !== 0) return false;
     historyIndex = nextIndex;
     publishHistory();
     return true;
@@ -114,7 +120,7 @@ export function createPreviewController({
 
   function goBack() { return historyIndex > 0 ? moveHistory(historyIndex - 1) : false; }
   function goForward() { return historyIndex >= 0 && historyIndex < history.length - 1 ? moveHistory(historyIndex + 1) : false; }
-  function refresh() { return currentEntry ? renderEntry(currentEntry) : Promise.resolve(1); }
+  function refresh() { return currentEntry ? renderEntry(currentEntry, currentRoute) : Promise.resolve(1); }
 
   function cancelBuild() {
     activeController?.abort();

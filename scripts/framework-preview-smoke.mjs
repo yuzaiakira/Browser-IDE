@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile, rm, stat, writeFile, mkdtemp } from "node:fs/promises";
-import { spawn } from "node:child_process";
+import { mkdir, readFile, rm, stat, writeFile, mkdtemp } from "node:fs/promises";
+import { spawn, execFile } from "node:child_process";
+import { promisify } from "node:util";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { activatePreviewButton } from "./cdp-preview-interaction.mjs";
+import { startGitHttpTestServer } from "./git-http-test-server.mjs";
 
 const root = path.resolve("dist");
 const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".webmanifest": "application/manifest+json", ".wasm": "application/wasm" };
@@ -23,8 +25,10 @@ const server = createServer(async (request, response) => {
 });
 
 const temp = await mkdtemp(path.join(os.tmpdir(), "browser-ide-framework-smoke-"));
+const execFileAsync = promisify(execFile);
 let browser;
 let socket;
+let gitServer;
 let debugPort;
 let nextId = 0;
 const pending = new Map();
@@ -32,6 +36,9 @@ const errors = [];
 
 try {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const gitUrl = await createGitFixture(temp);
+  gitServer = await startGitHttpTestServer(temp, { requireAuth: true, corsOrigin: `http://127.0.0.1:${server.address().port}` });
+  const completeGitUrl = new URL(gitUrl.pathname, `http://127.0.0.1:${gitServer.address().port}`).toString();
   debugPort = await freePort();
   const url = `http://127.0.0.1:${server.address().port}/Browser-IDE/`;
   browser = spawn(process.env.CHROMIUM_BIN || "/usr/bin/chromium", ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--remote-allow-origins=*", "--disable-background-networking", "--disable-extensions", `--user-data-dir=${path.join(temp, "profile")}`, `--remote-debugging-port=${debugPort}`, url], { stdio: "ignore", detached: process.platform !== "win32" });
@@ -81,6 +88,32 @@ try {
   assert.equal(await evaluate("Boolean(document.querySelector('#editor .cm-lint-marker-error') && document.querySelector('#editor .cm-lintRange-error'))"), true, "TypeScript semantic errors mark the editor gutter and source range");
   await evaluate("document.querySelector('#editor .cm-content')?.focus()");
   await replaceEditorText(["export function greet(name: string): string {", "  return `${name.toUpperCase()} is running`;", "}", ""].join(String.fromCharCode(10)));
+  await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"src/main.ts\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#breadcrumbs').innerText"), (path) => path.includes("src/main.ts"), 5000);
+  await waitFor(() => evaluate("[...document.querySelectorAll('#editor .cm-line')].some((row)=>row.textContent.includes('greet'))"), Boolean, 10000);
+  await setEditorCursor("greet", 0);
+  await invokeLanguageCommand("go-to-definition");
+  await waitFor(() => evaluate("document.querySelector('#breadcrumbs').innerText"), (path) => path.includes("src/greeting.ts"), 10000);
+  assert.ok(await evaluate("document.querySelector('#editor .cm-content').innerText.includes('export function greet')"), "Go to Definition opens the local TypeScript declaration");
+
+  await invokeLanguageCommand("find-references");
+  await waitFor(() => evaluate("!document.querySelector('#language-results-modal').hidden"), Boolean, 10000);
+  const referenceResults = await evaluate("[...document.querySelectorAll('#language-results-list [data-language-path]')].map((item) => item.innerText)");
+  assert.ok(referenceResults.length >= 3, `Find References returns declaration and cross-file usages: ${JSON.stringify(referenceResults)}`);
+  await evaluate("document.querySelector('#language-results-modal [data-action=\"close-modal\"]').click()");
+
+  await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"src/greeting.ts\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#breadcrumbs').innerText"), (path) => path.includes("src/greeting.ts"), 5000);
+  await evaluate("window.prompt = () => 'welcome'");
+  await invokeLanguageCommand("rename-symbol");
+  await waitFor(() => evaluate("document.querySelector('#editor .cm-content').innerText.includes('export function welcome')"), Boolean, 10000);
+  await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"src/main.ts\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#breadcrumbs').innerText"), (path) => path.includes("src/main.ts"), 5000);
+  assert.ok(await evaluate("document.querySelector('#editor .cm-content').innerText.includes('welcome')"), "Rename Symbol updates imported TypeScript references across files");
+
+  await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"src/greeting.ts\"]')?.click(); document.querySelector('#editor .cm-content')?.focus()");
+  await waitFor(() => evaluate("document.querySelector('#breadcrumbs').innerText"), (path) => path.includes("src/greeting.ts"), 5000);
+  await replaceEditorText(["export function greet(name: string): string {", "  return `${name.toUpperCase()} is running`;", "}", ""].join(String.fromCharCode(10)));
   await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"index.html\"]')?.click(); document.querySelector('[data-action=\"run\"]')?.click()");
   await waitFor(() => evaluate("document.querySelector('#console-output').innerText"), (text) => text.includes("TYPESCRIPT is running"), 15000)
     .catch(async () => { throw new Error(`TypeScript compilation did not execute through its worker: ${JSON.stringify(await evaluate("({status:document.querySelector('#status-message').textContent,output:document.querySelector('#console-output').innerText.slice(-1200),problems:document.querySelector('#editor-problems').innerText})"))}`); });
@@ -123,15 +156,45 @@ try {
     .catch(async () => { throw await previewFailure("Vue render"); });
   await clickFrameButton();
   await waitFor(() => evaluate("document.querySelector('#console-output').innerText"), (output) => output.includes("Clicks: 1"), 5000);
-  assert.deepEqual(errors, [], `framework preview emitted browser errors: ${errors.join("; ")}`);
-  console.log("Chromium framework preview smoke passed: TypeScript semantic diagnostics and worker compilation, plus React/Vue rendering and interaction with React resolving dayjs from esm.sh.");
+
+  await createProject("Git Remote UI Smoke", "empty");
+  await evaluate("document.querySelector('[data-panel=\"source\"]').click()");
+  await evaluate(`(() => {document.querySelector('#git-remote-url').value=${JSON.stringify(completeGitUrl)};document.querySelector('#git-remote-username').value='test-user';document.querySelector('#git-remote-password').value='ephemeral-secret';document.querySelector('[data-action="git-clone"]').click()})()`);
+  await waitFor(() => evaluate("Boolean(document.querySelector('#file-tree .tree-row[data-path=\"README.md\"]'))"), Boolean, 12000);
+  await waitFor(() => evaluate("document.querySelector('#git-remote-select').value"), (remote) => remote === "origin", 12000)
+    .catch(async () => { throw new Error(`Browser Git remote UI did not populate: ${JSON.stringify(await evaluate("({project:document.querySelector('#project-name').textContent,tree:document.querySelector('#file-tree').innerText,initialized:!document.querySelector('#git-controls').hidden,branch:document.querySelector('#git-branch-label').textContent,remotes:document.querySelector('#git-remote-select').innerHTML,output:document.querySelector('#git-output').textContent,status:document.querySelector('#status-message').textContent})"))}`); });
+  assert.equal(await evaluate("document.querySelector('#git-branch-label').textContent"), "Branch: main", "the browser Git client checks out and tracks the remote branch");
+  assert.equal(await evaluate("document.querySelector('#git-remote-password').value"), "", "remote credentials are cleared from the UI after the authenticated request");
+  const expectedAuthChallenge = errors.filter((message) => message.includes("401 (Unauthorized)"));
+  assert.equal(expectedAuthChallenge.length, 1, "the controlled Git server challenges the browser client once before token auth succeeds");
+  const unexpectedErrors = errors.filter((message) => !message.includes("401 (Unauthorized)"));
+  assert.deepEqual(unexpectedErrors, [], `framework preview emitted unexpected browser errors: ${unexpectedErrors.join("; ")}`);
+  console.log("Chromium framework preview smoke passed: TypeScript definition/reference/rename actions, React/Vue execution, and an authenticated browser Git clone through local CORS-enabled smart HTTP.");
 } finally {
   socket?.close();
   if (browser?.pid) {
     try { if (process.platform !== "win32") process.kill(-browser.pid, "SIGTERM"); else browser.kill("SIGTERM"); } catch { /* Browser may already have exited. */ }
   }
   await new Promise((resolve) => server.close(resolve));
+  if (gitServer) await new Promise((resolve) => gitServer.close(resolve));
   await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}
+
+async function createGitFixture(directory) {
+  const bare = path.join(directory, "remote.git");
+  const seed = path.join(directory, "remote-seed");
+  await mkdir(seed);
+  await execFileAsync("git", ["init", "--bare", bare]);
+  await execFileAsync("git", ["-C", seed, "init", "-b", "main"]);
+  await execFileAsync("git", ["-C", seed, "config", "user.name", "Browser Git Smoke"]);
+  await execFileAsync("git", ["-C", seed, "config", "user.email", "browser-git-smoke@example.test"]);
+  await writeFile(path.join(seed, "README.md"), "Cloned through the browser Git client.\n");
+  await execFileAsync("git", ["-C", seed, "add", "README.md"]);
+  await execFileAsync("git", ["-C", seed, "commit", "-m", "initial browser Git smoke"]);
+  await execFileAsync("git", ["-C", seed, "remote", "add", "origin", bare]);
+  await execFileAsync("git", ["-C", seed, "push", "origin", "main"]);
+  await execFileAsync("git", ["--git-dir", bare, "symbolic-ref", "HEAD", "refs/heads/main"]);
+  return new URL("/remote.git", "http://127.0.0.1");
 }
 
 async function createProject(name, template) {
@@ -151,6 +214,27 @@ async function replaceEditorText(text) {
   await command("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 });
   await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Control", code: "ControlLeft", windowsVirtualKeyCode: 17 });
   await command("Input.insertText", { text });
+}
+
+async function invokeLanguageCommand(id) {
+  await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Control", code: "ControlLeft", windowsVirtualKeyCode: 17, modifiers: 2 });
+  await command("Input.dispatchKeyEvent", { type: "keyDown", key: "p", code: "KeyP", windowsVirtualKeyCode: 80, modifiers: 2 });
+  await command("Input.dispatchKeyEvent", { type: "keyUp", key: "p", code: "KeyP", windowsVirtualKeyCode: 80, modifiers: 2 });
+  await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Control", code: "ControlLeft", windowsVirtualKeyCode: 17 });
+  await waitFor(() => evaluate("!document.querySelector('#command-palette').hidden"), Boolean, 3000);
+  await evaluate(`(() => {const query=document.querySelector('#command-query');query.value=${JSON.stringify(id.replaceAll("-", " "))};query.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-command-id="${id}"]')?.click()})()`);
+}
+
+async function setEditorCursor(token, occurrence = 0) {
+  await evaluate("document.querySelector('#editor .cm-content')?.focus()");
+  const point = await evaluate(`(() => {const rows=[...document.querySelectorAll('#editor .cm-line')];const text=rows.map(row=>row.textContent).join('\\n');const match=[...text.matchAll(new RegExp(${JSON.stringify(token)},'g'))][${occurrence}];if(!match)return null;const before=text.slice(0,match.index);const rowIndex=before.split('\\n').length-1;const column=before.length-before.lastIndexOf('\\n')-1+Math.floor(${token.length}/2);const row=rows[rowIndex];if(!row)return null;let remaining=column;const walker=document.createTreeWalker(row,NodeFilter.SHOW_TEXT);let node;while((node=walker.nextNode())){if(remaining<=node.textContent.length){const range=document.createRange();range.setStart(node,remaining);range.collapse(true);const rect=range.getBoundingClientRect();const bounds=row.getBoundingClientRect();return {x:rect.left+2,y:bounds.top+bounds.height/2,line:rowIndex+1}}remaining-=node.textContent.length}return null})()`);
+  assert.ok(point, `editor position for ${token} is visible: ${JSON.stringify(await evaluate("({path:document.querySelector('#breadcrumbs').innerText,lines:[...document.querySelectorAll('#editor .cm-line')].map((row)=>row.textContent),focus:document.activeElement?.className})"))}`);
+  const hit = await evaluate(`(() => {const element=document.elementFromPoint(${point.x},${point.y});return Boolean(element?.closest('.cm-line'))})()`);
+  assert.equal(hit, true, "editor line receives the pointer event");
+  await command("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y });
+  await command("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button: "left", clickCount: 1 });
+  await command("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button: "left", clickCount: 1 });
+  await waitFor(() => evaluate("document.querySelector('#cursor-position').textContent"), (position) => position.startsWith(`Ln ${point.line},`), 3000);
 }
 
 async function previewFailure(label) {

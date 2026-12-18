@@ -135,6 +135,10 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .git-branch-label { margin: 8px 0 5px; color: var(--muted); font: 10px var(--mono); }
 .git-branch-controls, .git-author { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 5px; margin-bottom: 8px; }
 .git-branch-controls select, .git-input input, .git-author input { min-width: 0; width: 100%; padding: 6px; border: 1px solid var(--line-strong); border-radius: 4px; color: var(--text); background: #0d131e; font: 10px var(--mono); }
+.git-remote-setup, .git-remotes { margin: 8px 0; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: color-mix(in srgb, var(--panel) 76%, transparent); }
+.git-remotes .git-heading { margin-top: 0; }
+.git-remote-actions { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; margin: 6px 0; }
+.git-remote-actions .outline-button { min-width: 0; padding-inline: 3px; }
 .git-input, .git-author label { display: block; min-width: 0; margin: 6px 0; color: var(--muted); font-size: 9px; }
 .git-input span, .git-author span { display: block; margin-bottom: 4px; }
 .git-author { grid-template-columns: 1fr 1fr; }
@@ -272,8 +276,17 @@ button:disabled { cursor: default; opacity: .55; }
 #settings-modal { max-height: calc(100dvh - 28px); display: flex; flex-direction: column; }
 #settings-modal[hidden] { display: none; }
 #settings-modal .settings-grid { min-height: 0; flex: 1 1 auto; overflow: auto; }
+#settings-modal .settings-transfer-row { align-items: center; }
+#settings-modal .settings-transfer-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 #settings-modal .setting-row input[type="text"] { width: min(165px, 42vw); min-height: 31px; padding: 5px 8px; border: 1px solid var(--line-strong); border-radius: 6px; color: var(--text); background: var(--panel-raised); font: 10px var(--mono); }
 .setting-shortcuts-heading { padding-bottom: 5px; }
 .shortcut-settings-actions { align-items: center; flex-wrap: wrap; }
 #shortcut-status { flex: 1 1 160px; color: var(--green); font-size: 10px; }
 #shortcut-status.is-error { color: var(--red); }
+.language-results-modal { max-height: min(680px, calc(100dvh - 28px)); display: flex; flex-direction: column; }
+.language-results-modal[hidden] { display: none; }
+.language-results-list { display: grid; gap: 5px; min-height: 0; overflow: auto; padding: 8px 14px; }
+.language-result-item { display: grid; gap: 3px; width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: var(--panel-raised); text-align: left; cursor: pointer; }
+.language-result-item:hover, .language-result-item:focus-visible { border-color: var(--accent); background: var(--panel-soft); }
+.language-result-item small { color: var(--muted-2); font: 10px var(--mono); overflow-wrap: anywhere; }
+.language-results-empty { padding: 10px; color: var(--muted); }

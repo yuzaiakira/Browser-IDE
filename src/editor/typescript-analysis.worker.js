@@ -53,6 +53,14 @@ self.onmessage = async ({ data }) => {
       return;
     }
     const analyze = await loadLibraries();
+    if (type === "language") {
+      const action = analyze[data.action];
+      if (typeof action !== "function" || ["updateWorkspace", "goToDefinition", "findReferences", "renameSymbol", "documentSymbols", "workspaceSymbols"].includes(data.action) === false) {
+        throw new Error("Unsupported TypeScript language-service action.");
+      }
+      self.postMessage({ id, type, result: action(files, data.path, data.offsetOrQuery) });
+      return;
+    }
     self.postMessage({ id, type, diagnostics: analyze(files) });
   } catch (error) {
     self.postMessage({ id, type, error: error?.message || String(error) });

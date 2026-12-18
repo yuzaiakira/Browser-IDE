@@ -16,10 +16,13 @@ test("preview navigation resolves sibling, nested, root-relative, and extensionl
   assert.equal(resolveWorkspacePage(pages, "site/index.html", "/site/")?.path, "site/index.html");
 });
 
-test("preview navigation rejects external, fragment-only, malformed, missing, and non-HTML destinations", () => {
+test("preview navigation rejects external, malformed, missing, and non-HTML destinations", () => {
   assert.equal(resolveWorkspacePage(pages, "site/index.html", "https://example.com/") , null);
   assert.equal(resolveWorkspacePage(pages, "site/index.html", "//example.com/") , null);
-  assert.equal(resolveWorkspacePage(pages, "site/index.html", "#section"), null);
+  assert.deepEqual(
+    (({ path, search, hash }) => ({ path, search, hash }))(resolveWorkspacePage(pages, "site/index.html", "#section")),
+    { path: "site/index.html", search: "", hash: "#section" }
+  );
   assert.equal(resolveWorkspacePage([...pages, { path: "site/data.json", kind: "file" }], "site/index.html", "data.json"), null);
   assert.equal(resolveWorkspacePage(pages, "site/index.html", "missing.html"), null);
   assert.equal(resolveWorkspacePage(pages, "site/index.html", "%E0%A4%A"), null);

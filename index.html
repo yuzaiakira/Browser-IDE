@@ -126,11 +126,24 @@
             </section>
             <section class="git-panel" aria-label="Local Git repository">
               <div class="git-heading"><strong>Local Git</strong><button class="link-button" data-action="git-refresh">Refresh</button></div>
-              <p class="git-description">Repository data stays in this browser. Remote synchronization is not configured.</p>
+              <p class="git-description">Repository objects stay in this browser. Remote requests go to the URL shown here; credentials are temporary and never saved. Many Git hosts require an explicitly trusted CORS proxy in browser builds.</p>
+              <div class="git-remote-setup">
+                <label class="git-input"><span>Remote name</span><input id="git-remote-name" type="text" autocomplete="off" value="origin" /></label>
+                <label class="git-input"><span>HTTP(S) repository URL</span><input id="git-remote-url" type="url" autocomplete="url" placeholder="https://git.example/owner/project.git" /></label>
+                <label class="git-input"><span>Trusted CORS proxy (optional)</span><input id="git-cors-proxy" type="url" autocomplete="url" placeholder="https://your-trusted-proxy.example/git" /></label>
+                <button class="outline-button full" data-action="git-clone">Clone into empty workspace</button>
+              </div>
               <button id="git-init" class="outline-button full" data-action="git-init">Initialize repository</button>
               <div id="git-controls" hidden>
                 <div id="git-branch-label" class="git-branch-label"></div>
                 <div class="git-branch-controls"><select id="git-branch-select" aria-label="Git branch"></select><button class="outline-button" data-action="git-checkout">Switch</button><button class="outline-button" data-action="git-new-branch">New</button></div>
+                <section class="git-remotes" aria-label="Remote repositories">
+                  <div class="git-heading"><strong>Remote sync</strong></div>
+                  <div class="git-branch-controls"><select id="git-remote-select" aria-label="Git remote"></select><button class="outline-button" data-action="git-add-remote">Add / update</button></div>
+                  <div class="git-author"><label><span>Git username</span><input id="git-remote-username" type="text" autocomplete="username" /></label><label><span>Access token or password</span><input id="git-remote-password" type="password" autocomplete="new-password" /></label></div>
+                  <div class="git-remote-actions"><button class="outline-button" data-action="git-check-remote">Check</button><button class="outline-button" data-action="git-fetch">Fetch</button><button class="outline-button" data-action="git-pull">Pull</button><button class="outline-button" data-action="git-push">Push</button><button class="outline-button" data-action="git-remove-remote">Remove</button></div>
+                  <p class="git-description">Pull is fast-forward only and requires a clean working tree. GitHub and some providers block cross-origin Git HTTP; configure a proxy you trust. Never paste a token into the remote URL.</p>
+                </section>
                 <label class="git-input"><span>Commit message</span><input id="git-commit-message" type="text" placeholder="Describe this change" /></label>
                 <div class="git-author"><label><span>Author name</span><input id="git-author-name" type="text" autocomplete="name" /></label><label><span>Email</span><input id="git-author-email" type="email" autocomplete="email" /></label></div>
                 <button class="outline-button full" data-action="git-commit">Commit staged changes</button>
@@ -355,6 +368,7 @@
           <label class="setting-row" for="shortcut-run"><span><strong>Run or stop active file</strong></span><input id="shortcut-run" type="text" autocomplete="off" spellcheck="false" /></label>
           <label class="setting-row" for="shortcut-close-tab"><span><strong>Close active tab</strong></span><input id="shortcut-close-tab" type="text" autocomplete="off" spellcheck="false" /></label>
           <div class="setting-row shortcut-settings-actions"><span id="shortcut-status" role="status" aria-live="polite">No shortcut conflicts.</span><button class="outline-button" data-action="shortcuts-reset">Restore shortcut defaults</button><button class="outline-button" data-action="save-shortcuts">Save shortcuts</button></div>
+          <div class="setting-row settings-transfer-row"><div><strong>Settings backup</strong><small>Import or export editor, shortcut, and preview preferences. Runtime endpoints and credentials are excluded.</small></div><div class="settings-transfer-actions"><button class="outline-button" data-action="export-settings">Export JSON</button><button class="outline-button" data-action="import-settings">Import JSON</button><input id="settings-import-file" type="file" accept="application/json,.json" hidden /></div></div>
           <div class="setting-row"><div><strong>Preview viewport</strong><small>Choose Responsive, Desktop, Tablet, Mobile, or custom dimensions from the Preview toolbar.</small></div><button class="outline-button" data-action="reset-preview-viewport">Restore</button></div>
           <div class="setting-row"><div><strong>Local persistence</strong><p>Projects, editor history, selection, and scroll positions stay in this browser.</p></div><span class="setting-state good">Enabled</span></div>
           <div class="setting-row"><div><strong>Remote execution</strong><p>Used only for languages that cannot run in the browser.</p></div><button class="link-button" data-action="open-runtime">Configure</button></div>
@@ -377,6 +391,11 @@
       <section id="help-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="help-title" hidden>
         <div class="modal-heading"><div><span class="eyebrow">Quick reference</span><h2 id="help-title">Keyboard shortcuts</h2></div><button class="icon-button" data-action="close-modal">×</button></div>
         <div class="shortcut-list"><div><span>Save in browser</span><kbd data-shortcut-display="save">Mod+S</kbd></div><div><span>Export ZIP</span><kbd data-shortcut-display="export">Mod+Shift+S</kbd></div><div><span>Search workspace</span><kbd data-shortcut-display="search">Mod+Shift+F</kbd></div><div><span>Command palette</span><kbd data-shortcut-display="palette">Mod+P</kbd></div><div><span>Run or stop active file</span><kbd data-shortcut-display="run">Mod+Enter</kbd></div><div><span>Close active tab</span><kbd data-shortcut-display="closeTab">Mod+W</kbd></div></div>
+        <div class="modal-footer"><button class="outline-button" data-action="close-modal">Done</button></div>
+      </section>
+      <section id="language-results-modal" class="modal language-results-modal" role="dialog" aria-modal="true" aria-labelledby="language-results-title" hidden>
+        <div class="modal-heading"><div><span class="eyebrow">Local language service</span><h2 id="language-results-title">Symbol results</h2></div><button class="icon-button" data-action="close-modal" aria-label="Close symbol results">×</button></div>
+        <div id="language-results-list" class="language-results-list"></div>
         <div class="modal-footer"><button class="outline-button" data-action="close-modal">Done</button></div>
       </section>
     </div>

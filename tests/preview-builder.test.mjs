@@ -90,6 +90,14 @@ test("preview bridge carries a per-build nonce and reports the loaded page title
   assert.match(html, /event\.preventDefault\(\);send\("navigate",href\)/, "relative navigation does not leave the isolated preview frame");
 });
 
+test("preview bridge carries IDE-managed search and hash state and scrolls to the hash target", () => {
+  const entries = [{ path: "index.html", kind: "file", content: '<!doctype html><h2 id="section">Section</h2>' }];
+  const html = buildPreviewDocument(entries, entries[0], null, "route-nonce", { path: "index.html", search: "?view=compact", hash: "#section" });
+  assert.match(html, /__BROWSER_IDE_ROUTE__=Object\.freeze\(\{"path":"index\.html","search":"\?view=compact","hash":"#section"\}\)/);
+  assert.match(html, /document\.getElementById\(id\)\?\.scrollIntoView\(\)/);
+  assert.match(html, /const href=anchor\.getAttribute\("href"\);if\(!href\|\|/);
+});
+
 test("bundled preview preserves framework runtime code containing HTML closing-tag text", () => {
   const entries = [{ path: "index.html", kind: "file", content: "<!doctype html><html><head></head><body><main></main></body></html>" }];
   const code = `const closingTag = "</body>"; const parser = /<\\/body>/i;`;

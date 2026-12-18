@@ -60,7 +60,7 @@ export function createTypeScriptWorkspaceAnalyzer(ts, libraries = new Map()) {
   };
   const service = ts.createLanguageService(host, ts.createDocumentRegistry());
 
-  return (files) => {
+  function updateWorkspace(files) {
     const nextFiles = new Map();
     for (const file of files || []) {
       if (!file || file.kind === "folder" || typeof file.content !== "string" || !CODE_FILE.test(file.path || "")) continue;
@@ -71,7 +71,44 @@ export function createTypeScriptWorkspaceAnalyzer(ts, libraries = new Map()) {
       if (sourceFiles.get(fileName) !== nextFiles.get(fileName)) versions.set(fileName, (versions.get(fileName) || 0) + 1);
     }
     sourceFiles = nextFiles;
+  }
 
+  function filePosition(path, offset) {
+    const fileName = workspaceFileName(path);
+    const source = sourceFiles.get(fileName);
+    if (source === undefined) throw new Error(`No JavaScript or TypeScript source is open at ${path}.`);
+    const safeOffset = Math.max(0, Math.min(source.length, Number(offset) || 0));
+    const prefix = source.slice(0, safeOffset);
+    const line = prefix.split("\n").length;
+    return { fileName, offset: safeOffset, line, column: safeOffset - prefix.lastIndexOf("\n") };
+  }
+
+  function location(fileName, span) {
+    const path = workspacePath(fileName);
+    const source = sourceFiles.get(canonical(fileName));
+    if (!source || !path || path.startsWith("/")) return null;
+    const start = Math.max(0, Math.min(source.length, span.start));
+    const prefix = source.slice(0, start);
+    return {
+      path,
+      start,
+      length: Math.max(0, Math.min(source.length - start, span.length)),
+      line: prefix.split("\n").length,
+      column: start - prefix.lastIndexOf("\n")
+    };
+  }
+
+  function flattenNavigation(path, node, output = []) {
+    if (node.text && node.spans?.length) {
+      const item = location(workspaceFileName(path), node.spans[0]);
+      if (item) output.push({ ...item, name: node.text, kind: node.kind, container: node.kindModifiers || "" });
+    }
+    for (const child of node.childItems || []) flattenNavigation(path, child, output);
+    return output;
+  }
+
+  function analyze(files) {
+    updateWorkspace(files);
     const results = [];
     for (const fileName of sourceFiles.keys()) {
       if (!TYPE_FILE.test(fileName)) continue;
@@ -102,7 +139,48 @@ export function createTypeScriptWorkspaceAnalyzer(ts, libraries = new Map()) {
       }
     }
     return results;
+  }
+
+  analyze.updateWorkspace = updateWorkspace;
+  analyze.goToDefinition = (files, path, offset) => {
+    updateWorkspace(files);
+    const position = filePosition(path, offset);
+    return (service.getDefinitionAtPosition(position.fileName, position.offset) || [])
+      .map((item) => location(item.fileName, item.textSpan)).filter(Boolean);
   };
+  analyze.findReferences = (files, path, offset) => {
+    updateWorkspace(files);
+    const position = filePosition(path, offset);
+    return (service.getReferencesAtPosition(position.fileName, position.offset) || [])
+      .map((item) => ({ ...location(item.fileName, item.textSpan), isWriteAccess: item.isWriteAccess, isDefinition: item.isDefinition }))
+      .filter((item) => item.path);
+  };
+  analyze.renameSymbol = (files, path, offset) => {
+    updateWorkspace(files);
+    const position = filePosition(path, offset);
+    const info = service.getRenameInfo(position.fileName, position.offset, { allowRenameOfImportPath: false });
+    if (!info.canRename) return { canRename: false, message: info.localizedErrorMessage || "This symbol cannot be renamed." };
+    const locations = (service.findRenameLocations(position.fileName, position.offset, false, false, { providePrefixAndSuffixTextForRename: true }) || [])
+      .map((item) => ({ ...location(item.fileName, item.textSpan), prefixText: item.prefixText, suffixText: item.suffixText }))
+      .filter((item) => item.path);
+    return { canRename: true, displayName: info.displayName, fullDisplayName: info.fullDisplayName, locations };
+  };
+  analyze.documentSymbols = (files, path) => {
+    updateWorkspace(files);
+    const fileName = workspaceFileName(path);
+    if (!sourceFiles.has(fileName)) return [];
+    return flattenNavigation(path, service.getNavigationTree(fileName));
+  };
+  analyze.workspaceSymbols = (files, query) => {
+    updateWorkspace(files);
+    const needle = String(query || "").trim();
+    if (!needle) return [];
+    return service.getNavigateToItems(needle, 100, undefined, true).map((item) => {
+      const entry = location(item.fileName, item.textSpan);
+      return entry ? { ...entry, name: item.name, kind: item.kind, container: item.containerName || "" } : null;
+    }).filter(Boolean);
+  };
+  return analyze;
 }
 
 export function createTypeScriptAnalysisController({
@@ -171,6 +249,9 @@ export function createTypeScriptAnalysisController({
     },
     analyze(files, context = null) {
       return request("analyze", { files }, context);
+    },
+    languageAction(action, files, path, offsetOrQuery, context = null) {
+      return request("language", { action, files, path, offsetOrQuery }, context);
     },
     transpile(code, path, context = null) {
       return request("transpile", { code, path }, context);

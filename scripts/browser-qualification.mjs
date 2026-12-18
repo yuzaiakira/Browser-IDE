@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -82,6 +82,9 @@ try {
   await new Promise((resolve, reject) => { socket.addEventListener("open", resolve, { once: true }); socket.addEventListener("error", reject, { once: true }); });
   const browserVersion = await fetch(`http://127.0.0.1:${debugPort}/json/version`).then((response) => response.json());
   browserControl = await connectToCdp(browserVersion.webSocketDebuggerUrl, browserErrors);
+  const downloadsPath = path.join(temp, "downloads");
+  await mkdir(downloadsPath);
+  await browserControl.command("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloadsPath, eventsEnabled: true });
   socket.addEventListener("message", (event) => {
     const message = JSON.parse(event.data);
     if (message.method === "Runtime.exceptionThrown") browserErrors.push(message.params.exceptionDetails.text || "Uncaught browser exception");
@@ -147,6 +150,30 @@ try {
   await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await evaluate("document.querySelector('[data-action=\"settings\"]')?.click(); document.querySelector('[data-action=\"shortcuts-reset\"]').click()");
   assert.equal(await evaluate("JSON.parse(localStorage.getItem('browser-ide-keyboard-shortcuts')).palette"), "Mod+P", "shortcut defaults can be restored and persist");
+  await evaluate(`(() => {
+    const bundle={schema:"browser-ide-settings",version:1,editor:JSON.parse(localStorage.getItem("browser-ide-editor-settings")),shortcuts:JSON.parse(localStorage.getItem("browser-ide-keyboard-shortcuts")),preview:JSON.parse(localStorage.getItem("browser-ide-preview-preferences"))};
+    bundle.editor.fontSize=16;
+    bundle.shortcuts.palette="Mod+J";
+    bundle.preview={mode:"custom",width:720,height:900};
+    const transfer=new DataTransfer();
+    transfer.items.add(new File([JSON.stringify(bundle)],"settings.json",{type:"application/json"}));
+    const input=document.querySelector("#settings-import-file");
+    input.files=transfer.files;
+    input.dispatchEvent(new Event("change",{bubbles:true}));
+  })()`);
+  await waitFor(() => evaluate("document.querySelector('#status-message').textContent"), (message) => message === "Settings imported and applied", 5000);
+  assert.deepEqual(await evaluate("({fontSize:getComputedStyle(document.querySelector('#editor .cm-scroller')).fontSize,shortcut:JSON.parse(localStorage.getItem('browser-ide-keyboard-shortcuts')).palette,previewWidth:document.querySelector('#preview-frame').style.width,previewMode:document.querySelector('#preview-viewport').value})"), { fontSize: "16px", shortcut: "Mod+J", previewWidth: "720px", previewMode: "custom" }, "validated settings import persists and applies editor, shortcut and preview preferences");
+  await evaluate("document.querySelector('[data-action=\"export-settings\"]')?.click()");
+  const exportedSettings = await waitFor(async () => {
+    try { return await readFile(path.join(downloadsPath, "browser-ide-settings.json"), "utf8"); }
+    catch { return null; }
+  }, Boolean, 5000);
+  const settingsBundle = JSON.parse(exportedSettings);
+  assert.equal(settingsBundle.schema, "browser-ide-settings", "settings export downloads a versioned JSON bundle");
+  assert.equal(settingsBundle.editor.fontSize, 16, "settings export contains the imported editor preferences");
+  assert.equal(Object.hasOwn(settingsBundle, "runtimeEndpoint"), false, "settings export excludes remote runtime endpoints");
+  await evaluate("document.querySelector('[data-action=\"editor-settings-reset\"]')?.click(); document.querySelector('#workspace-editor-settings').checked=false; document.querySelector('[data-action=\"save-editor-settings\"]')?.click(); document.querySelector('[data-action=\"shortcuts-reset\"]')?.click(); document.querySelector('[data-action=\"reset-preview-viewport\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#editor .cm-editor')?.dataset.theme === 'dark' && Boolean(document.querySelector('#editor .cm-lineNumbers'))"), Boolean, 5000);
   await evaluate("document.querySelector('[data-action=\"close-modal\"]')?.click()");
 
   await evaluate(`(() => {
@@ -258,9 +285,9 @@ try {
   assert.ok(await evaluate("document.querySelector('#file-tree [data-path=\"src/main.js\"]')"), "HTML template creates a local JavaScript entry file");
   await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"index.html\"]')?.click()");
   await waitFor(() => evaluate("Boolean(document.querySelector('.cm-editor'))"), Boolean, 5000);
-  await replaceEditor('<!doctype html><html><head><title>Qualification Home</title><link rel="stylesheet" href="./style.css"></head><body><h1>Home page</h1><a id="about-link" href="pages/about.html">About</a></body></html>');
+  await replaceEditor('<!doctype html><html><head><title>Qualification Home</title><link rel="stylesheet" href="./style.css"></head><body><h1 id="home">Home page</h1><a id="about-link" href="pages/about.html?tab=team#team">About</a></body></html>');
   await waitFor(() => evaluate("document.querySelector('#status-message').textContent === 'Saved locally'"), Boolean, 10000);
-  await createWorkspaceFile("pages/about.html", '<!doctype html><html><head><title>Qualification About</title><link rel="stylesheet" href="../style.css"></head><body><h1>About page</h1><img id="local-mark" src="../assets/mark.svg"><a id="home-link" href="/index.html">Home</a></body></html>');
+  await createWorkspaceFile("pages/about.html", '<!doctype html><html><head><title>Qualification About</title><link rel="stylesheet" href="../style.css"></head><body><h1 id="team">About page</h1><img id="local-mark" src="../assets/mark.svg"><a id="home-link" href="/index.html?from=about#home">Home</a></body></html>');
   await createWorkspaceFile("assets/mark.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>');
   await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"index.html\"]')?.click(); document.querySelector('[data-action=\"run\"]')?.click()");
   await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("Qualification Home"), 10000);
@@ -277,19 +304,19 @@ try {
   await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await waitFor(() => evaluate("document.querySelector('#modal-backdrop').hidden"), Boolean, 3000);
   await evaluatePreview("document.querySelector('#about-link').click()");
-  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("Qualification About"), 10000);
+  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("pages/about.html?tab=team#team"), 10000);
   assert.equal(await evaluate("document.querySelector('[data-action=\"preview-back\"]').disabled"), false, "local page navigation enables preview Back");
-  const aboutPage = await evaluatePreview("({heading:document.querySelector('h1')?.textContent,imageWidth:document.querySelector('#local-mark')?.naturalWidth,bodyColor:getComputedStyle(document.body).color})");
-  assert.deepEqual(aboutPage, { heading: "About page", imageWidth: 8, bodyColor: "rgb(35, 49, 92)" }, "nested local navigation resolves the page, stylesheet, and SVG asset");
+  const aboutPage = await evaluatePreview("({heading:document.querySelector('h1')?.textContent,imageWidth:document.querySelector('#local-mark')?.naturalWidth,bodyColor:getComputedStyle(document.body).color,route:window.__BROWSER_IDE_ROUTE__})");
+  assert.deepEqual(aboutPage, { heading: "About page", imageWidth: 8, bodyColor: "rgb(35, 49, 92)", route: { path: "pages/about.html", search: "?tab=team", hash: "#team" } }, "nested local navigation resolves route state, stylesheet, and SVG asset");
   await evaluate("document.querySelector('[data-action=\"preview-back\"]')?.click()");
   await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("Qualification Home"), 10000);
   await evaluate("document.querySelector('[data-action=\"preview-forward\"]')?.click()");
-  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("Qualification About"), 10000);
+  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("pages/about.html?tab=team#team"), 10000);
   await evaluatePreview("document.querySelector('#home-link').click()");
-  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("Qualification Home"), 10000);
+  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("index.html?from=about#home"), 10000);
   assert.equal(await evaluate("document.querySelector('[data-action=\"preview-back\"]').disabled"), false, "root-relative links are included in preview history");
   await evaluate("document.querySelector('[data-action=\"preview-back\"]')?.click(); document.querySelector('[data-action=\"refresh-preview\"]')?.click()");
-  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("Qualification About"), 10000);
+  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("pages/about.html?tab=team#team"), 10000);
   await evaluate("document.querySelector('#preview-viewport').value='responsive'; document.querySelector('#preview-viewport').dispatchEvent(new Event('change',{bubbles:true}))");
   assert.equal(await evaluate("document.querySelector('.preview-frame-wrap').classList.contains('simulated-viewport')"), false, "Responsive mode returns the preview to the panel size");
   await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"src/main.js\"]')?.click()");
@@ -631,7 +658,7 @@ console.log(total);
   const offlineTransportErrors = browserErrors.slice(offlineErrorStart);
   assert.deepEqual(appErrors, [], `browser emitted application errors before offline simulation: ${appErrors.join("; ")}`);
   assert.ok(offlineTransportErrors.every((error) => error.includes("net::ERR_FAILED")), `unexpected errors while simulating an origin outage: ${offlineTransportErrors.join("; ")}`);
-  console.log(JSON.stringify({ result: "PASS", browser: "Chromium", basePath: "/Browser-IDE/", viewports: viewportResults, checks: ["startup", "lazy-runtime-initial-transfer", "settings-persistence-after-reload", "custom-shortcut-conflict-persistence-and-reset", "responsive-overflow", "accessible-buttons", "dialog-focus-and-escape", "multi-page-preview-relative-root-relative-history-refresh-local-assets-and-responsive-viewports", "folder-picker-cancel-denial-import-binary-and-sync-adapter", "new-project-javascript-run-and-stdin", "runtime-error-and-problems-panel", "JavaScript-infinite-loop-stop", "Python-worker-infinite-loop-stop-and-recovery", "Python-multi-file-import", "Python-micropip-package-install-persistence-cancellation-and-worker-restoration", "remote-runtime-discovery-version-selection-local-fixture", "remote-source-consent-and-local-controlled-executor", "workspace-search", "local-Git-init-stage-commit", "JavaScript-debugger-breakpoint-pause-resume-step-over-into-out-variables-exception-and-stop", "two-live-tab-save-conflict-and-copy", "crash-recovery-after-closing-a-tab", "service-worker-update-and-runtime-cache-migration", "service-worker-offline-reload", "Python-execution-from-cached-runtime-offline"], browserErrors: appErrors, expectedOfflineTransportErrors: offlineTransportErrors, limitation: "The native operating-system picker dialog is not opened by this adapter integration test." }, null, 2));
+  console.log(JSON.stringify({ result: "PASS", browser: "Chromium", basePath: "/Browser-IDE/", viewports: viewportResults, checks: ["startup", "lazy-runtime-initial-transfer", "settings-persistence-after-reload", "settings-schema-import-and-json-export", "custom-shortcut-conflict-persistence-and-reset", "responsive-overflow", "accessible-buttons", "dialog-focus-and-escape", "multi-page-preview-query-hash-history-refresh-local-assets-and-responsive-viewports", "folder-picker-cancel-denial-import-binary-and-sync-adapter", "new-project-javascript-run-and-stdin", "runtime-error-and-problems-panel", "JavaScript-infinite-loop-stop", "Python-worker-infinite-loop-stop-and-recovery", "Python-multi-file-import", "Python-micropip-package-install-persistence-cancellation-and-worker-restoration", "remote-runtime-discovery-version-selection-local-fixture", "remote-source-consent-and-local-controlled-executor", "workspace-search", "local-Git-init-stage-commit", "JavaScript-debugger-breakpoint-pause-resume-step-over-into-out-variables-exception-and-stop", "two-live-tab-save-conflict-and-copy", "crash-recovery-after-closing-a-tab", "service-worker-update-and-runtime-cache-migration", "service-worker-offline-reload", "Python-execution-from-cached-runtime-offline"], browserErrors: appErrors, expectedOfflineTransportErrors: offlineTransportErrors, limitation: "The native operating-system picker dialog is not opened by this adapter integration test." }, null, 2));
 } finally {
   socket?.close();
   browserControl?.socket.close();
@@ -679,7 +706,7 @@ async function createWorkspaceFile(path, contents) {
 
 async function evaluatePreview(expression) {
   const targets = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then((response) => response.json());
-  const frame = targets.find((target) => target.type === "iframe" && target.url === "about:srcdoc");
+  const frame = targets.find((target) => target.type === "iframe" && (target.url === "about:srcdoc" || !target.url));
   if (!frame?.webSocketDebuggerUrl) throw new Error(`The isolated preview target was not exposed by Chromium: ${JSON.stringify(targets.map(({ type, url }) => ({ type, url })))}`);
   const preview = await connectToCdp(frame.webSocketDebuggerUrl, browserErrors);
   try { return await preview.evaluate(expression); }

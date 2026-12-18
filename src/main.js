@@ -15,12 +15,14 @@ import { writeDirectoryHandle } from "./workspace/project-export.js";
 import { createProjectTemplate, projectTemplateDescriptions } from "./workspace/project-templates.js";
 import { fileLanguage, languageByExtension } from "./editor/languages.js";
 import { typeScriptWorkerController } from "./editor/typescript-analysis.js";
+import { createLanguageNavigationController } from "./editor/language-navigation-controller.js";
 import { renderFileTree } from "./ui/file-tree.js";
 import { saveRuntimeSettings as persistRuntimeSettings } from "./settings/runtime-settings.js";
 import { normalizeEditorSettings, saveEditorSettings } from "./settings/editor-settings.js";
 import { createEditorSettingsController } from "./settings/settings-controller.js";
 import { createKeyboardShortcutsController } from "./settings/keyboard-shortcuts-controller.js";
 import { saveKeyboardShortcuts } from "./settings/keyboard-shortcuts.js";
+import { createSettingsBundle, persistSettingsBundle } from "./settings/settings-transfer.js";
 import { ConsoleView } from "./terminal/console-view.js";
 import { VirtualShell } from "./terminal/virtual-shell.js";
 import { RuntimeRunController } from "./runtime/run-controller.js";
@@ -930,6 +932,17 @@ async function renderGitStatus() {
     const [status, branches, history] = await Promise.all([
       repository.status(workspaceEntries()), repository.branches(), repository.log(8)
     ]);
+    const remotes = await repository.remotes();
+    const remoteSelect = $("#git-remote-select");
+    const selectedRemote = remoteSelect.value;
+    remoteSelect.replaceChildren();
+    for (const [index, remote] of remotes.entries()) {
+      const option = document.createElement("option");
+      option.value = remote.name;
+      option.textContent = `${remote.name} · ${remote.url}`;
+      option.selected = remote.name === selectedRemote || (!selectedRemote && index === 0);
+      remoteSelect.append(option);
+    }
     $("#git-branch-label").textContent = `Branch: ${branches.current || "detached HEAD"}`;
     const branchSelect = $("#git-branch-select");
     branchSelect.replaceChildren();
@@ -986,11 +999,50 @@ async function reloadWorkspaceFromGit(repository) {
 }
 
 async function runGitAction(action, path = "") {
+  const remoteOperation = ["git-clone", "git-check-remote", "git-fetch", "git-pull", "git-push"].includes(action);
   try {
     const repository = await activeGitRepository();
+    repository.onProgress = ({ operation, phase, loaded, total }) => {
+      const progress = total ? ` ${loaded || 0}/${total}` : "";
+      showGitMessage(`${operation}: ${phase || "working"}${progress}…`);
+    };
     if (action === "git-init") {
       await repository.initialize(workspaceEntries());
       showGitMessage("Local repository initialized.");
+    } else if (action === "git-clone") {
+      await repository.cloneRemote({
+        url: $("#git-remote-url").value,
+        name: $("#git-remote-name").value || "origin",
+        corsProxy: $("#git-cors-proxy").value,
+        credentials: readGitCredentials()
+      });
+      await reloadWorkspaceFromGit(repository);
+      const branch = (await repository.branches()).current;
+      showGitMessage(`Cloned remote branch ${branch || "detached HEAD"} into this local workspace.`);
+    } else if (action === "git-add-remote") {
+      const remote = await repository.configureRemote($("#git-remote-name").value || "origin", $("#git-remote-url").value, $("#git-cors-proxy").value);
+      showGitMessage(`Remote ${remote.name} configured as ${remote.url}. Credentials are not stored.`);
+    } else if (action === "git-remove-remote") {
+      const name = $("#git-remote-select").value;
+      if (!name || !window.confirm(`Remove remote ${name}? Local commits and branches will stay in this browser.`)) return;
+      await repository.removeRemote(name);
+      showGitMessage(`Removed remote ${name}.`);
+    } else if (action === "git-check-remote") {
+      const info = await repository.remoteInfo($("#git-remote-select").value, readGitCredentials());
+      const refs = Object.keys(info.refs || {}).length;
+      showGitMessage(`Connected · ${info.capabilities?.join(", ") || "Git HTTP"} · ${refs} advertised refs.`);
+    } else if (action === "git-fetch") {
+      const result = await repository.fetchRemote($("#git-remote-select").value, readGitCredentials());
+      showGitMessage(`Fetched ${result.ref || "remote refs"}. Pull to apply a fast-forward update.`);
+    } else if (action === "git-pull") {
+      await repository.status(workspaceEntries());
+      const result = await repository.pullRemote($("#git-remote-select").value, { name: $("#git-author-name").value, email: $("#git-author-email").value }, readGitCredentials());
+      await reloadWorkspaceFromGit(repository);
+      showGitMessage(`Pull completed${result?.alreadyUpToDate ? " · already up to date" : ""}.`);
+    } else if (action === "git-push") {
+      await repository.status(workspaceEntries());
+      const result = await repository.pushRemote($("#git-remote-select").value, readGitCredentials());
+      showGitMessage(`Pushed ${result?.ref || "current branch"} to ${$("#git-remote-select").value}.`);
     } else if (action === "git-stage") {
       await repository.status(workspaceEntries()); await repository.stage(path);
     } else if (action === "git-unstage") {
@@ -1034,7 +1086,15 @@ async function runGitAction(action, path = "") {
   } catch (error) {
     showGitMessage(error.message || String(error), "error");
     appendConsole(`Git: ${error.message || error}`, "error");
+  } finally {
+    if (remoteOperation) $("#git-remote-password").value = "";
   }
+}
+
+function readGitCredentials() {
+  const username = $("#git-remote-username").value.trim();
+  const password = $("#git-remote-password").value;
+  return username || password ? { username, password } : null;
 }
 
 function renderSearchResults() {
@@ -1223,6 +1283,62 @@ function markAllClean() {
   setStatus("Workspace marked clean", "success");
 }
 
+function showLanguageResults(title, results) {
+  const heading = $("#language-results-title");
+  const list = $("#language-results-list");
+  if (!heading || !list) return;
+  heading.textContent = title;
+  list.replaceChildren();
+  if (!results.length) {
+    const empty = document.createElement("p");
+    empty.className = "language-results-empty";
+    empty.textContent = "No matching symbols found.";
+    list.append(empty);
+  }
+  for (const result of results) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "language-result-item";
+    button.dataset.action = "language-result";
+    button.dataset.languagePath = result.path;
+    button.dataset.languageLine = String(result.line);
+    button.dataset.languageColumn = String(result.column);
+    const name = document.createElement("span");
+    name.textContent = result.name || "Symbol reference";
+    const detail = document.createElement("small");
+    detail.textContent = `${result.path}:${result.line}:${result.column}${result.kind ? ` · ${result.kind}` : ""}${result.container ? ` · ${result.container}` : ""}`;
+    button.append(name, detail);
+    list.append(button);
+  }
+}
+
+const languageNavigation = createLanguageNavigationController({
+  analyzer: typeScriptAnalysis,
+  syncEditor: syncEditorToFile,
+  workspaceEntries,
+  findEntry,
+  getCurrentPath: () => state.currentPath,
+  getEditorView: () => state.editorView,
+  updateFile: (path, content) => state.fileSystem.updateFile(path, content),
+  markDirty: () => setDirty(true),
+  scheduleSave,
+  scheduleAnalysis: () => scheduleTypeScriptAnalysis(state.project?.id),
+  renderWorkspace: renderAll,
+  showResults: showLanguageResults,
+  setStatus,
+  openFile,
+  closeModal,
+  waitForEditor: async (path) => {
+    for (let attempt = 0; attempt < 40 && (!state.editorView || state.editorPath !== path); attempt += 1) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+  },
+  showModal: () => showModal("language-results-modal")
+});
+
+function runLanguageAction(action) { return languageNavigation.run(action); }
+function openLanguageResultAction(event) { languageNavigation.openResultAction(event); }
+
 function commandDefinitions() {
   return [
     { id: "new-project", label: "New project", hint: "Create a workspace", run: newProject },
@@ -1231,6 +1347,11 @@ function commandDefinitions() {
     { id: "export-project", label: "Export ZIP", hint: "Download the workspace", run: exportProject },
     { id: "search", label: "Search in workspace", hint: "Find files and replace matches", run: () => setSidebarView("search") },
     { id: "quick-open", label: "Quick Open File", hint: "Search workspace paths and open a file", run: openQuickOpen },
+    { id: "go-to-definition", label: "Go to Definition", hint: "Navigate to a local JavaScript or TypeScript declaration", run: () => runLanguageAction("goToDefinition") },
+    { id: "find-references", label: "Find References", hint: "Find workspace references for the selected symbol", run: () => runLanguageAction("findReferences") },
+    { id: "rename-symbol", label: "Rename Symbol", hint: "Rename a JavaScript or TypeScript symbol across local files", run: () => runLanguageAction("renameSymbol") },
+    { id: "document-symbols", label: "Document Symbols", hint: "List declarations in the current source file", run: () => runLanguageAction("documentSymbols") },
+    { id: "workspace-symbols", label: "Workspace Symbols", hint: "Search JavaScript and TypeScript declarations", run: () => runLanguageAction("workspaceSymbols") },
     { id: "changes", label: "Show workspace changes", hint: "Review this session", run: () => setSidebarView("source") },
     { id: "format-file", label: "Format active file", hint: "Normalize the current document", run: formatActiveFile },
     { id: "run", label: "Run active file", hint: "Execute or preview the current file", run: runActiveFile },
@@ -1874,11 +1995,11 @@ function updateRunControls(running) {
   $(".stop-button").hidden = !running;
 }
 
-function showPreview(html, title = "local") {
+function showPreview(html, title = "local", route = null) {
   const frame = $("#preview-frame");
   const previewNonce = state.previewNonce;
   frame.onload = () => {
-    if (state.previewNonce === previewNonce) $("#preview-address").textContent = `browser-preview / ${title}`;
+    if (state.previewNonce === previewNonce) $("#preview-address").textContent = `browser-preview / ${route?.path || title}${route?.search || ""}${route?.hash || ""}`;
   };
   frame.srcdoc = html;
   $("#preview-empty").hidden = true;
@@ -1917,16 +2038,17 @@ const previewController = createPreviewController({
   state,
   workspaceEntries,
   previewBuildEntry,
-  buildPreviewDocument: (entries, activeEntry, output, nonce) => buildWorkspacePreview(entries, activeEntry, output, nonce),
+  buildPreviewDocument: (entries, activeEntry, output, nonce, route) => buildWorkspacePreview(entries, activeEntry, output, nonce, route),
   getPreviewDiagnostics,
   setStatus,
   appendConsole,
   switchRightTab,
   showPreview,
   uid,
-  updateHistory: ({ canGoBack, canGoForward }) => {
+  updateHistory: ({ path, search, hash, canGoBack, canGoForward }) => {
     $("[data-action=\"preview-back\"]").disabled = !canGoBack;
     $("[data-action=\"preview-forward\"]").disabled = !canGoForward;
+    if (path) $("#preview-address").textContent = `browser-preview / ${path}${search || ""}${hash || ""}`;
   }
 });
 
@@ -2173,6 +2295,39 @@ function saveRuntimeSettings() {
   }
 }
 
+function exportSettings() {
+  try {
+    const bundle = createSettingsBundle(window.localStorage);
+    const blob = new Blob([`${JSON.stringify(bundle, null, 2)}\n`], { type: "application/json" });
+    downloadBlob(blob, "browser-ide-settings.json");
+    setStatus("Editor, shortcut, and preview settings exported. Runtime endpoints and credentials are excluded.", "success");
+  } catch (error) {
+    setStatus(`Could not export settings: ${error.message || error}`, "error");
+  }
+}
+
+async function importSettingsFile() {
+  const input = $("#settings-import-file");
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  try {
+    if (file.size > 32_000) throw new Error("Settings file is too large to import.");
+    const bundle = persistSettingsBundle(window.localStorage, await file.text());
+    state.globalEditorPreferences = bundle.editor;
+    if (!state.project?.workspaceState?.workspaceSpecificEditorSettings) state.editorPreferences = bundle.editor;
+    state.keyboardShortcuts = bundle.shortcuts;
+    editorSettings.render();
+    keyboardShortcuts.render();
+    previewViewport.setPreferences(bundle.preview);
+    if (state.currentPath && !state.project?.workspaceState?.workspaceSpecificEditorSettings) createEditor(findEntry(state.currentPath));
+    setStatus("Settings imported and applied", "success");
+  } catch (error) {
+    setStatus(`Could not import settings: ${error.message || error}`, "error");
+    appendConsole(`Settings import failed: ${error.message || error}`, "error");
+  }
+}
+
 function renderHelpShortcuts() {
   for (const [action, shortcut] of Object.entries(state.keyboardShortcuts)) {
     const target = $(`[data-shortcut-display="${action}"]`);
@@ -2255,6 +2410,8 @@ function setupEvents() {
     "undo-workspace-replace": undoWorkspaceReplacement,
     "mark-clean": markAllClean,
     settings: () => { editorSettings.render(); keyboardShortcuts.render(); showModal("settings-modal"); },
+    "export-settings": exportSettings,
+    "import-settings": () => $("#settings-import-file").click(),
     help: () => { renderHelpShortcuts(); showModal("help-modal"); },
     "close-modal": closeModal,
     "open-runtime": () => { closeModal(); switchRightTab("runtime"); },
@@ -2273,6 +2430,7 @@ function setupEvents() {
     "reset-preview-viewport": () => previewViewport.restoreDefaults()
   };
   actions["open-problem"] = openProblemAction;
+  actions["language-result"] = openLanguageResultAction;
   actions["add-package"] = addPackageDependency;
   actions["remove-package"] = removePackageDependencyAction;
   actions["clear-dependency-cache"] = clearDependencyCache;
@@ -2283,7 +2441,7 @@ function setupEvents() {
   actions["recovery-restore"] = restoreRecoveryCandidate;
   actions["recovery-copy"] = () => recoverAsProject();
   actions["recovery-dismiss"] = dismissRecoveryCandidate;
-  for (const action of ["git-init", "git-commit", "git-new-branch", "git-checkout"]) {
+  for (const action of ["git-init", "git-commit", "git-new-branch", "git-checkout", "git-clone", "git-add-remote", "git-remove-remote", "git-check-remote", "git-fetch", "git-pull", "git-push"]) {
     actions[action] = () => runGitAction(action);
   }
   actions["git-refresh"] = renderGitStatus;
@@ -2291,6 +2449,7 @@ function setupEvents() {
     actions[action] = (event) => runGitAction(action, event.target.closest("[data-action]")?.dataset.gitPath);
   }
   actions["save-conflict-copy"] = saveConflictCopy;
+  $("#settings-import-file").addEventListener("change", importSettingsFile);
   $("#runtime-language").addEventListener("change", remoteRuntimeController.renderVersions);
   registerApplicationEvents({
     $, $$, documentObject: document, windowObject: window, state, dialogManager, actions,

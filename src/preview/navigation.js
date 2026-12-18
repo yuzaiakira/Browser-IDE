@@ -7,7 +7,7 @@ const PREVIEW_ORIGIN = "https://browser-ide.invalid";
 export function resolveWorkspacePage(entries, currentPath, href) {
   if (typeof href !== "string" || !href.trim()) return null;
   const reference = href.trim();
-  if (reference.startsWith("#") || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(reference)) return null;
+  if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(reference)) return null;
   let url;
   try { url = new URL(reference, `${PREVIEW_ORIGIN}/${currentPath || "index.html"}`); }
   catch { return null; }

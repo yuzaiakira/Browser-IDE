@@ -7,11 +7,14 @@ if (!globalThis.Buffer) globalThis.Buffer = BufferPolyfill;
 const normalizeGitPath = (path) => String(path).replaceAll("\\", "/");
 
 export class LocalGitRepository {
-  constructor({ git, fs, dir }) {
+  constructor({ git, fs, dir, http = null, credentialProvider = null, onProgress = () => {} }) {
     this.git = git;
     this.fs = fs;
     this.storage = fs.promises || fs;
     this.dir = normalizeGitPath(dir).replace(/\/$/, "") || "/";
+    this.http = http;
+    this.credentialProvider = credentialProvider;
+    this.onProgress = onProgress;
   }
 
   async syncWorkspace(entries) {
@@ -170,6 +173,171 @@ export class LocalGitRepository {
     return { path, binary: false, lines: lineDiff(beforeText, afterText) };
   }
 
+  async remotes() {
+    if (!await this.isInitialized()) return [];
+    const remotes = await this.git.listRemotes({ fs: this.fs, dir: this.dir });
+    return Promise.all(remotes.map(async (remote) => ({
+      name: remote.remote,
+      url: validateGitRemoteUrl(remote.url),
+      corsProxy: await this.git.getConfig({ fs: this.fs, dir: this.dir, path: `remote.${remote.remote}.browserIdeCorsProxy` }) || ""
+    })));
+  }
+
+  async configureRemote(name, url, corsProxy = "") {
+    const remote = validateRemoteName(name);
+    const safeUrl = validateGitRemoteUrl(url);
+    const safeProxy = corsProxy ? validateGitProxyUrl(corsProxy) : "";
+    if (!await this.isInitialized()) throw new Error("Initialize this local repository before adding a remote.");
+    const existing = (await this.git.listRemotes({ fs: this.fs, dir: this.dir })).some((item) => item.remote === remote);
+    if (existing) await this.git.setConfig({ fs: this.fs, dir: this.dir, path: `remote.${remote}.url`, value: safeUrl });
+    else await this.git.addRemote({ fs: this.fs, dir: this.dir, remote, url: safeUrl });
+    await this.git.setConfig({ fs: this.fs, dir: this.dir, path: `remote.${remote}.browserIdeCorsProxy`, value: safeProxy || undefined });
+    return { name: remote, url: safeUrl, corsProxy: safeProxy };
+  }
+
+  async removeRemote(name) {
+    const remote = validateRemoteName(name);
+    await this.git.deleteRemote({ fs: this.fs, dir: this.dir, remote });
+    await this.git.setConfig({ fs: this.fs, dir: this.dir, path: `remote.${remote}.browserIdeCorsProxy`, value: undefined });
+  }
+
+  async remoteInfo(name = "origin", credentials = null) {
+    const remote = await this.#remote(name);
+    if (!this.http) throw new Error("Remote Git HTTP transport is unavailable in this environment.");
+    try {
+      return await this.git.getRemoteInfo({
+        http: this.http,
+        url: remote.url,
+        corsProxy: remote.corsProxy || undefined,
+        onAuth: this.#auth(remote.name, credentials)
+      });
+    } catch (error) { throw remoteFailure(error, remote.url, credentials); }
+  }
+
+  async cloneRemote({ url, name = "origin", ref, corsProxy = "", credentials = null } = {}) {
+    const remote = validateRemoteName(name);
+    const safeUrl = validateGitRemoteUrl(url);
+    const safeProxy = corsProxy ? validateGitProxyUrl(corsProxy) : undefined;
+    if (!this.http) throw new Error("Remote Git HTTP transport is unavailable in this environment.");
+    if (await this.isInitialized()) throw new Error("Clone requires a fresh workspace without a local Git repository.");
+    const existing = [];
+    await this.#walk(this.dir, "", existing);
+    if (existing.length) throw new Error("Clone requires an empty workspace. Create an empty project first so local files cannot be overwritten.");
+    try {
+      const result = await this.git.clone({
+        fs: this.fs,
+        http: this.http,
+        dir: this.dir,
+        url: safeUrl,
+        remote,
+        ref,
+        singleBranch: Boolean(ref),
+        corsProxy: safeProxy,
+        onAuth: this.#auth(remote, credentials),
+        onProgress: (progress) => this.onProgress({ operation: "clone", ...progress })
+      });
+      if (safeProxy) {
+        await this.git.setConfig({ fs: this.fs, dir: this.dir, path: `remote.${remote}.browserIdeCorsProxy`, value: safeProxy });
+      }
+      return result;
+    } catch (error) { throw remoteFailure(error, safeUrl, credentials); }
+  }
+
+  async fetchRemote(name = "origin", credentials = null) {
+    const remote = await this.#remote(name);
+    if (!this.http) throw new Error("Remote Git HTTP transport is unavailable in this environment.");
+    try {
+      return await this.git.fetch({
+        fs: this.fs,
+        http: this.http,
+        dir: this.dir,
+        remote: remote.name,
+        corsProxy: remote.corsProxy || undefined,
+        onAuth: this.#auth(remote.name, credentials),
+        onProgress: (progress) => this.onProgress({ operation: "fetch", ...progress }),
+        prune: true
+      });
+    } catch (error) { throw remoteFailure(error, remote.url, credentials); }
+  }
+
+  async pullRemote(name = "origin", author, credentials = null) {
+    const remote = await this.#remote(name);
+    if (!this.http) throw new Error("Remote Git HTTP transport is unavailable in this environment.");
+    const branch = (await this.branches()).current;
+    if (!branch) throw new Error("Check out a branch before pulling remote changes.");
+    const authorName = String(author?.name || "").trim();
+    const authorEmail = String(author?.email || "").trim();
+    if (Boolean(authorName) !== Boolean(authorEmail)) throw new Error("Enter both the Git author name and email, or leave both blank for a fast-forward pull.");
+    let pullAuthor = authorName ? { name: authorName, email: authorEmail } : null;
+    if (!pullAuthor) {
+      const configuredName = String(await this.git.getConfig({ fs: this.fs, dir: this.dir, path: "user.name" }) || "").trim();
+      const configuredEmail = String(await this.git.getConfig({ fs: this.fs, dir: this.dir, path: "user.email" }) || "").trim();
+      if (configuredName && configuredEmail) pullAuthor = { name: configuredName, email: configuredEmail };
+    }
+    if (!pullAuthor) {
+      const [lastCommit] = await this.git.log({ fs: this.fs, dir: this.dir, ref: branch, depth: 1 });
+      const lastAuthor = lastCommit?.commit?.author;
+      if (lastAuthor?.name && lastAuthor?.email) pullAuthor = { name: lastAuthor.name, email: lastAuthor.email };
+    }
+    if (!pullAuthor) throw new Error("Set a Git author name and email before pulling this repository.");
+    const localStatus = await this.status();
+    if (localStatus.length) throw new Error("Commit or discard local changes before pulling. The working tree was not changed.");
+    try {
+      return await this.git.pull({
+        fs: this.fs,
+        http: this.http,
+        dir: this.dir,
+        remote: remote.name,
+        ref: branch,
+        singleBranch: true,
+        fastForwardOnly: true,
+        author: pullAuthor,
+        corsProxy: remote.corsProxy || undefined,
+        onAuth: this.#auth(remote.name, credentials),
+        onProgress: (progress) => this.onProgress({ operation: "pull", ...progress })
+      });
+    } catch (error) { throw remoteFailure(error, remote.url, credentials); }
+  }
+
+  async pushRemote(name = "origin", credentials = null) {
+    const remote = await this.#remote(name);
+    if (!this.http) throw new Error("Remote Git HTTP transport is unavailable in this environment.");
+    const branch = (await this.branches()).current;
+    if (!branch) throw new Error("Check out a branch before pushing.");
+    try {
+      return await this.git.push({
+        fs: this.fs,
+        http: this.http,
+        dir: this.dir,
+        remote: remote.name,
+        ref: branch,
+        remoteRef: branch,
+        corsProxy: remote.corsProxy || undefined,
+        onAuth: this.#auth(remote.name, credentials),
+        onProgress: (progress) => this.onProgress({ operation: "push", ...progress })
+      });
+    } catch (error) { throw remoteFailure(error, remote.url, credentials); }
+  }
+
+  async #remote(name) {
+    const remoteName = validateRemoteName(name);
+    const remotes = await this.remotes();
+    const remote = remotes.find((item) => item.name === remoteName);
+    if (!remote) throw new Error(`Git remote “${remoteName}” is not configured.`);
+    return remote;
+  }
+
+  #auth(remote, credentials) {
+    return async (url, currentAuth) => {
+      const supplied = credentials || await this.credentialProvider?.({ remote, url: sanitizeGitUrl(url), auth: currentAuth });
+      if (!supplied) return currentAuth || {};
+      const username = String(supplied.username || "");
+      const password = String(supplied.password || "");
+      if (!username && !password) return currentAuth || {};
+      return { username, password };
+    };
+  }
+
   async #ensureDirectory(path) {
     if (!path || path === "/") return;
     const parts = path.split("/").filter(Boolean);
@@ -205,11 +373,62 @@ export function createBrowserGitRepository(projectId) {
   const identifier = encodeURIComponent(String(projectId));
   const database = `browser-ide-git-${identifier}`;
   const dir = "/workspace";
-  return Promise.all([import("isomorphic-git"), import("@isomorphic-git/lightning-fs")]).then(([gitModule, fsModule]) => {
+  return Promise.all([import("isomorphic-git"), import("@isomorphic-git/lightning-fs"), import("isomorphic-git/http/web")]).then(([gitModule, fsModule, httpModule]) => {
     const LightningFS = fsModule.default;
     const filesystem = new LightningFS(database);
-    return new LocalGitRepository({ git: gitModule.default, fs: filesystem.promises, dir });
+    return new LocalGitRepository({ git: gitModule.default, fs: filesystem.promises, dir, http: httpModule.default });
   });
+}
+
+export function validateRemoteName(value) {
+  const name = String(value || "").trim();
+  if (!/^[A-Za-z][A-Za-z0-9._-]{0,62}$/.test(name) || name.includes("..")) throw new Error("Enter a valid Git remote name.");
+  return name;
+}
+
+export function validateGitRemoteUrl(value) {
+  const input = String(value || "").trim();
+  let url;
+  try { url = new URL(input); } catch { throw new Error("Enter a valid HTTP or HTTPS Git remote URL."); }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error("Git remotes must use HTTP or HTTPS without embedded credentials, query strings, or fragments.");
+  }
+  if (url.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+    throw new Error("Use HTTPS for remote Git hosts outside localhost.");
+  }
+  return url.toString().replace(/\/$/, "");
+}
+
+export function validateGitProxyUrl(value) {
+  return validateGitRemoteUrl(value);
+}
+
+function sanitizeGitUrl(value) {
+  try {
+    const url = new URL(value);
+    url.username = "";
+    url.password = "";
+    return url.origin;
+  } catch { return "Git remote"; }
+}
+
+function remoteFailure(error, remoteUrl, credentials = null) {
+  const safeUrl = sanitizeGitUrl(remoteUrl);
+  let message = String(error?.message || error || "Git remote operation failed.").replaceAll(remoteUrl, safeUrl);
+  const username = String(credentials?.username || "");
+  const password = String(credentials?.password || "");
+  for (const secret of [username, password]) if (secret) message = message.replaceAll(secret, "[redacted]");
+  if (username || password) {
+    const basicToken = BufferPolyfill.from(`${username}:${password}`).toString("base64");
+    if (basicToken) message = message.replaceAll(basicToken, "[redacted]");
+  }
+  message = message.replace(/(https?:\/\/)[^/\s@]+@/gi, "$1[redacted]@");
+  if (/\b401\b|unauthori[sz]ed/i.test(message)) return new Error("Git authentication failed. Re-enter the username and access token or password; credentials are not saved.");
+  if (/failed to fetch|networkerror|cors|load failed/i.test(message)) return new Error(`Could not connect to ${safeUrl}. Check the URL, network access, and whether this browser needs your trusted CORS proxy.`);
+  if (/non-fast-forward|fast-forward|already exists in the index|CONFLICT/i.test(message)) {
+    return new Error(`Remote update conflict: ${message}`);
+  }
+  return new Error(message);
 }
 
 const browserRepositories = new Map();
