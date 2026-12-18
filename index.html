@@ -156,6 +156,7 @@
             </section>
           </div>
         </section>
+        <div class="panel-resizer vertical" role="separator" aria-orientation="vertical" aria-label="Resize workspace sidebar" aria-valuemin="180" aria-valuemax="420" aria-valuenow="255" data-resize="sidebar" tabindex="0"></div>
 
         <section class="main-column">
           <div class="editor-toolbar">
@@ -164,6 +165,7 @@
             </div>
             <div class="editor-actions">
               <span id="dirty-indicator" class="dirty-indicator" hidden>Unsaved</span>
+              <button class="toolbar-button fullscreen-editor-button" data-action="toggle-editor-fullscreen" aria-label="Enter full-screen editor" aria-pressed="false" title="Full-screen editor">⛶</button>
               <button class="toolbar-button" data-action="format-file" title="Format the active file">⌘ Format</button>
               <button class="toolbar-button" data-action="debug-start" title="Debug supported JavaScript in an isolated interpreter">Debug</button>
               <button class="run-button" data-action="run" title="Run the active file">▶ <span id="run-label">Run</span></button>
@@ -184,6 +186,8 @@
               </div>
             </div>
           </div>
+
+          <div class="panel-resizer horizontal" role="separator" aria-orientation="horizontal" aria-label="Resize terminal panel" aria-valuemin="120" aria-valuemax="520" aria-valuenow="232" data-resize="console" tabindex="0"></div>
 
           <section class="console-panel" id="console-panel" aria-label="Console">
             <div class="panel-heading">
@@ -209,6 +213,17 @@
                 <div class="console-welcome"><span class="console-prompt">›</span> Run a file to open its terminal output here.</div>
               </div>
               <section id="terminal-view" class="terminal-view" aria-label="Workspace virtual shell" hidden>
+                <div class="terminal-toolbar">
+                  <div id="terminal-session-tabs" class="terminal-session-tabs" role="tablist" aria-label="Terminal sessions"></div>
+                  <div class="terminal-session-actions" role="group" aria-label="Terminal session actions">
+                    <input id="terminal-search" type="search" aria-label="Search terminal output" placeholder="Search output" />
+                    <button class="outline-button" data-action="terminal-new-session" title="New terminal session">＋</button>
+                    <button class="outline-button" data-action="terminal-close-session" title="Close current terminal session">Close</button>
+                    <button class="outline-button" data-action="terminal-copy-output">Copy</button>
+                    <button class="outline-button" data-action="terminal-export-output">Export</button>
+                    <button class="outline-button" data-action="terminal-clear-session">Clear</button>
+                  </div>
+                </div>
                 <div id="terminal-history" class="terminal-history" role="log" aria-live="polite"></div>
                 <form id="terminal-form" class="terminal-form">
                   <span id="terminal-prompt" class="terminal-prompt">/ $</span>
@@ -236,6 +251,8 @@
             </div>
           </section>
         </section>
+
+        <div class="panel-resizer vertical" role="separator" aria-orientation="vertical" aria-label="Resize preview panel" aria-valuemin="240" aria-valuemax="620" aria-valuenow="345" data-resize="right" tabindex="0"></div>
 
         <aside class="right-panel" aria-label="Preview and runtime">
           <div class="right-heading">
@@ -369,6 +386,7 @@
           <label class="setting-row" for="shortcut-close-tab"><span><strong>Close active tab</strong></span><input id="shortcut-close-tab" type="text" autocomplete="off" spellcheck="false" /></label>
           <div class="setting-row shortcut-settings-actions"><span id="shortcut-status" role="status" aria-live="polite">No shortcut conflicts.</span><button class="outline-button" data-action="shortcuts-reset">Restore shortcut defaults</button><button class="outline-button" data-action="save-shortcuts">Save shortcuts</button></div>
           <div class="setting-row settings-transfer-row"><div><strong>Settings backup</strong><small>Import or export editor, shortcut, and preview preferences. Runtime endpoints and credentials are excluded.</small></div><div class="settings-transfer-actions"><button class="outline-button" data-action="export-settings">Export JSON</button><button class="outline-button" data-action="import-settings">Import JSON</button><input id="settings-import-file" type="file" accept="application/json,.json" hidden /></div></div>
+          <div class="setting-row"><div><strong>Panel layout</strong><small>Resize panels with their handles, or use arrow keys when a handle is focused.</small></div><button class="outline-button" data-action="reset-panel-layout">Restore defaults</button></div>
           <div class="setting-row"><div><strong>Preview viewport</strong><small>Choose Responsive, Desktop, Tablet, Mobile, or custom dimensions from the Preview toolbar.</small></div><button class="outline-button" data-action="reset-preview-viewport">Restore</button></div>
           <div class="setting-row"><div><strong>Local persistence</strong><p>Projects, editor history, selection, and scroll positions stay in this browser.</p></div><span class="setting-state good">Enabled</span></div>
           <div class="setting-row"><div><strong>Remote execution</strong><p>Used only for languages that cannot run in the browser.</p></div><button class="link-button" data-action="open-runtime">Configure</button></div>

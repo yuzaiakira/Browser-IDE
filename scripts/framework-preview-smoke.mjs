@@ -66,6 +66,15 @@ try {
   await waitFor(() => evaluate("document.querySelector('#terminal-history').innerText"), (text) => text.includes("created directory shell-check"), 5000);
   await evaluate("document.querySelector('#terminal-input').value='cd shell-check'; document.querySelector('#terminal-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})); document.querySelector('#terminal-input').value='touch notes.txt'; document.querySelector('#terminal-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))");
   await waitFor(() => evaluate("document.querySelector('#terminal-history').innerText"), (text) => text.includes("created shell-check/notes.txt"), 5000);
+  const firstTerminalId = await evaluate("document.querySelector('#terminal-session-tabs [role=tab]').dataset.sessionId");
+  await evaluate("document.querySelector('[data-action=terminal-new-session]').click(); document.querySelector('#terminal-input').value='pwd'; document.querySelector('#terminal-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))");
+  await waitFor(() => evaluate("document.querySelector('#terminal-history').innerText"), (text) => text.includes('/ $ pwd') && text.trim().endsWith('/'), 5000);
+  await evaluate("document.querySelector('#terminal-input').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true}))");
+  assert.equal(await evaluate("document.querySelector('#terminal-input').value"), "pwd", "terminal command history is available with the up arrow");
+  await evaluate("document.querySelector('#terminal-search').value='pwd'; document.querySelector('#terminal-search').dispatchEvent(new Event('input',{bubbles:true}))");
+  assert.match(await evaluate("document.querySelector('#terminal-history').innerText"), /pwd/, "terminal output search filters the active transcript");
+  await evaluate(`document.querySelector('#terminal-search').value=''; document.querySelector('#terminal-search').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#terminal-session-tabs [data-session-id="${firstTerminalId}"]').click()`);
+  assert.match(await evaluate("document.querySelector('#terminal-prompt').textContent"), /shell-check/, "terminal sessions preserve separate working directories");
 
   await evaluate("document.querySelector('[data-panel=\"explorer\"]').click(); document.querySelector('#file-tree .tree-row[data-path=\"src/main.js\"]')?.click()");
   await waitFor(() => evaluate("document.querySelector('#breadcrumbs').innerText"), (path) => path.includes("src/main.js"), 5000);
@@ -247,7 +256,10 @@ async function previewFailure(label) {
 
 async function command(method, params = {}) {
   const id = ++nextId;
-  const result = new Promise((resolve, reject) => pending.set(id, { resolve, reject, method }));
+  const result = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`${method} did not respond within 15 seconds.`)); }, 15000);
+    pending.set(id, { resolve: (value) => { clearTimeout(timer); resolve(value); }, reject: (error) => { clearTimeout(timer); reject(error); }, method });
+  });
   socket.send(JSON.stringify({ id, method, params }));
   return result;
 }

@@ -116,6 +116,19 @@ try {
   }
   await command("Emulation.clearDeviceMetricsOverride");
 
+  const sidebarResizeStart = await evaluate("(() => {const handle=document.querySelector('[data-resize=sidebar]');const rect=handle.getBoundingClientRect();return {x:rect.left+2,y:rect.top+rect.height/2,width:parseFloat(getComputedStyle(document.querySelector('.workspace')).getPropertyValue('--sidebar'))}})()");
+  await command("Input.dispatchMouseEvent", { type: "mouseMoved", x: sidebarResizeStart.x, y: sidebarResizeStart.y });
+  await command("Input.dispatchMouseEvent", { type: "mousePressed", x: sidebarResizeStart.x, y: sidebarResizeStart.y, button: "left", clickCount: 1 });
+  await command("Input.dispatchMouseEvent", { type: "mouseMoved", x: sidebarResizeStart.x + 24, y: sidebarResizeStart.y, button: "left", buttons: 1 });
+  await command("Input.dispatchMouseEvent", { type: "mouseReleased", x: sidebarResizeStart.x + 24, y: sidebarResizeStart.y, button: "left", clickCount: 1 });
+  const sidebarResizeEnd = await waitFor(() => evaluate("parseFloat(getComputedStyle(document.querySelector('.workspace')).getPropertyValue('--sidebar'))"), (width) => width >= sidebarResizeStart.width + 20, 3000);
+  assert.ok(sidebarResizeEnd >= sidebarResizeStart.width + 20, "pointer dragging resizes the sidebar");
+  await evaluate("document.querySelector('[data-action=toggle-editor-fullscreen]').click()");
+  await waitFor(() => evaluate("Boolean(document.fullscreenElement?.classList.contains('main-column'))"), Boolean, 3000);
+  await waitFor(() => evaluate("document.querySelector('[data-action=toggle-editor-fullscreen]').getAttribute('aria-pressed')"), (pressed) => pressed === "true", 3000);
+  await evaluate("document.querySelector('[data-action=toggle-editor-fullscreen]').click()");
+  await waitFor(() => evaluate("!document.fullscreenElement"), Boolean, 3000);
+
   const unnamed = await evaluate("[...document.querySelectorAll('button')].filter((button) => !button.hidden && !button.innerText.trim() && !button.getAttribute('aria-label') && !button.title).map((button) => button.outerHTML)");
   assert.deepEqual(unnamed, [], "visible icon buttons have accessible names");
 
@@ -162,7 +175,8 @@ try {
     input.dispatchEvent(new Event("change",{bubbles:true}));
   })()`);
   await waitFor(() => evaluate("document.querySelector('#status-message').textContent"), (message) => message === "Settings imported and applied", 5000);
-  assert.deepEqual(await evaluate("({fontSize:getComputedStyle(document.querySelector('#editor .cm-scroller')).fontSize,shortcut:JSON.parse(localStorage.getItem('browser-ide-keyboard-shortcuts')).palette,previewWidth:document.querySelector('#preview-frame').style.width,previewMode:document.querySelector('#preview-viewport').value})"), { fontSize: "16px", shortcut: "Mod+J", previewWidth: "720px", previewMode: "custom" }, "validated settings import persists and applies editor, shortcut and preview preferences");
+  await waitFor(() => evaluate("document.querySelector('#editor .cm-scroller') ? getComputedStyle(document.querySelector('#editor .cm-scroller')).fontSize : null"), (fontSize) => fontSize === "16px", 5000);
+  assert.deepEqual(await evaluate("(() => {const scroller=document.querySelector('#editor .cm-scroller');return {fontSize:scroller?getComputedStyle(scroller).fontSize:null,shortcut:JSON.parse(localStorage.getItem('browser-ide-keyboard-shortcuts')).palette,previewWidth:document.querySelector('#preview-frame').style.width,previewMode:document.querySelector('#preview-viewport').value}})()"), { fontSize: "16px", shortcut: "Mod+J", previewWidth: "720px", previewMode: "custom" }, "validated settings import persists and applies editor, shortcut and preview preferences");
   await evaluate("document.querySelector('[data-action=\"export-settings\"]')?.click()");
   const exportedSettings = await waitFor(async () => {
     try { return await readFile(path.join(downloadsPath, "browser-ide-settings.json"), "utf8"); }
@@ -519,6 +533,37 @@ try {
   const recoveredText = await recoveryPage.evaluate(`new Promise((resolve,reject)=>{const request=indexedDB.open('browser-ide-store');request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const tx=db.transaction('projects','readonly');const read=tx.objectStore('projects').get('${recoveryProjectId}');read.onsuccess=()=>resolve(read.result.entries.find((entry)=>entry.path==='src/main.js').content);read.onerror=()=>reject(read.error)}})`);
   assert.match(recoveredText, /recovered after closing the tab/, "crash recovery restores the complete unsaved source");
 
+  await recoveryPage.evaluate("document.querySelector('[data-console-tab=terminal]').click(); document.querySelector('#terminal-input').value='mkdir terminal-session-a'; document.querySelector('#terminal-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))");
+  await waitFor(() => recoveryPage.evaluate("document.querySelector('#terminal-history').innerText"), (text) => text.includes("created directory terminal-session-a"), 5000);
+  await recoveryPage.evaluate("document.querySelector('#terminal-input').value='cd terminal-session-a'; document.querySelector('#terminal-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})); document.querySelector('#terminal-input').value='pwd'; document.querySelector('#terminal-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))");
+  await waitFor(() => recoveryPage.evaluate("document.querySelector('#terminal-history').innerText"), (text) => text.includes("/terminal-session-a"), 5000);
+  const firstTerminalId = await recoveryPage.evaluate("document.querySelector('#terminal-session-tabs [role=tab]').dataset.sessionId");
+  await recoveryPage.evaluate("document.querySelector('[data-action=terminal-new-session]').click(); document.querySelector('#terminal-input').value='pwd'; document.querySelector('#terminal-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))");
+  await waitFor(() => recoveryPage.evaluate("document.querySelector('#terminal-history').innerText"), (text) => text.includes('/ $ pwd') && text.trim().endsWith('/'), 5000);
+  await recoveryPage.evaluate("document.querySelector('#terminal-input').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true}))");
+  assert.equal(await recoveryPage.evaluate("document.querySelector('#terminal-input').value"), "pwd", "terminal command history is available by keyboard");
+  await recoveryPage.evaluate("document.querySelector('#terminal-search').value='pwd'; document.querySelector('#terminal-search').dispatchEvent(new Event('input',{bubbles:true}))");
+  assert.match(await recoveryPage.evaluate("document.querySelector('#terminal-history').innerText"), /pwd/, "terminal transcript search filters the active session");
+  const layoutBefore = await recoveryPage.evaluate("({sidebar:parseFloat(getComputedStyle(document.querySelector('.workspace')).getPropertyValue('--sidebar')),console:parseFloat(getComputedStyle(document.querySelector('.main-column')).getPropertyValue('--console-height'))})");
+  await recoveryPage.evaluate("for(const name of ['sidebar','console']){const handle=document.querySelector('[data-resize='+name+']');handle.dispatchEvent(new KeyboardEvent('keydown',{key:name==='sidebar'?'ArrowRight':'ArrowDown',bubbles:true}))}");
+  const layoutAfter = await recoveryPage.evaluate("({sidebar:parseFloat(getComputedStyle(document.querySelector('.workspace')).getPropertyValue('--sidebar')),console:parseFloat(getComputedStyle(document.querySelector('.main-column')).getPropertyValue('--console-height'))})");
+  assert.equal(layoutAfter.sidebar, layoutBefore.sidebar + 10, "keyboard resizing changes the sidebar width");
+  assert.equal(layoutAfter.console, layoutBefore.console - 10, "keyboard resizing changes the terminal height within its bounds");
+  await delay(700);
+  const terminalVerifyTarget = await openExtraPage(debugPort, url);
+  extraPages.push(terminalVerifyTarget);
+  const terminalVerifyPage = terminalVerifyTarget.page;
+  await waitFor(() => terminalVerifyPage.evaluate("Boolean(document.querySelector('#editor .cm-editor')) && document.querySelector('#status-message')?.textContent === 'Ready'"), Boolean, 15000);
+  assert.equal(await terminalVerifyPage.evaluate("document.querySelectorAll('#terminal-session-tabs [role=tab]').length"), 2, "multiple virtual terminal sessions persist across browser tabs");
+  assert.match(await terminalVerifyPage.evaluate("document.querySelector('#terminal-history').innerText"), /pwd/, "session output persists across browser tabs");
+  const restoredLayout = await terminalVerifyPage.evaluate("({sidebar:parseFloat(getComputedStyle(document.querySelector('.workspace')).getPropertyValue('--sidebar')),console:parseFloat(getComputedStyle(document.querySelector('.main-column')).getPropertyValue('--console-height'))})");
+  assert.deepEqual(restoredLayout, layoutAfter, "resized panel layout restores in another browser tab");
+  await terminalVerifyPage.evaluate(`document.querySelector('#terminal-session-tabs [data-session-id="${firstTerminalId}"]').click()`);
+  assert.match(await terminalVerifyPage.evaluate("document.querySelector('#terminal-prompt').textContent"), /terminal-session-a/, "each persisted terminal retains its own virtual working directory");
+  await browserControl.command("Target.closeTarget", { targetId: terminalVerifyTarget.targetId });
+  terminalVerifyTarget.socket.close();
+  extraPages.splice(extraPages.indexOf(terminalVerifyTarget), 1);
+
   await evaluate(`document.querySelector('#file-tree .tree-row[data-path="src/main.js"]')?.click()`);
   await delay(120);
   await replaceEditor(`var total = 1;
@@ -526,12 +571,12 @@ total = total + 1;
 console.log(total);
 `);
   assert.match(await evaluate("document.querySelector('#editor .cm-content').innerText"), /var total = 1;[\s\S]*console\.log\(total\)/, "debugger qualification edits the intended JavaScript file");
-  const breakpointPoint = await evaluate("(() => { const gutter=document.querySelector('.cm-breakpoint-gutter'); const line=document.querySelectorAll('#editor .cm-content .cm-line')[1]; if(!gutter||!line) return {gutter:Boolean(gutter),line:Boolean(line),html:document.querySelector('#editor').innerHTML.slice(0,1000)}; const g=gutter.getBoundingClientRect(); const r=line.getBoundingClientRect(); return {x:g.left+g.width/2,y:r.top+r.height/2}; })()");
+  const breakpointPoint = await evaluate("(() => { const gutter=document.querySelector('.cm-breakpoint-gutter'); const line=document.querySelectorAll('#editor .cm-content .cm-line')[1]; if(!gutter||!line) return {gutter:Boolean(gutter),line:Boolean(line),html:document.querySelector('#editor').innerHTML.slice(0,1000)}; const g=gutter.getBoundingClientRect(); const r=line.getBoundingClientRect(); return {x:g.left+1,y:r.top+r.height/2}; })()");
   assert.ok(Number.isFinite(breakpointPoint?.x), `CodeMirror renders a clickable breakpoint gutter: ${JSON.stringify(breakpointPoint)}`);
   await command("Input.dispatchMouseEvent", { type: "mousePressed", x: breakpointPoint.x, y: breakpointPoint.y, button: "left", clickCount: 1 });
   await command("Input.dispatchMouseEvent", { type: "mouseReleased", x: breakpointPoint.x, y: breakpointPoint.y, button: "left", clickCount: 1 });
   await delay(100);
-  const breakpointState = await evaluate("({dots:document.querySelectorAll('.cm-breakpoint-dot').length,status:document.querySelector('#status-message').textContent,target:document.elementFromPoint(" + breakpointPoint.x + "," + breakpointPoint.y + ")?.outerHTML?.slice(0,240),gutter:document.querySelector('.cm-breakpoint-gutter')?.outerHTML})");
+  const breakpointState = await evaluate("({dots:document.querySelectorAll('.cm-breakpoint-dot').length,status:document.querySelector('#status-message').textContent,target:document.elementFromPoint(" + breakpointPoint.x + "," + breakpointPoint.y + ")?.outerHTML?.slice(0,240),gutter:document.querySelector('.cm-breakpoint-gutter')?.outerHTML,layout:(()=>{const rect=(selector)=>{const e=document.querySelector(selector);const r=e?.getBoundingClientRect();return r&&{left:r.left,width:r.width,top:r.top,height:r.height,scrollLeft:e.scrollLeft,clientWidth:e.clientWidth}};return {workspace:getComputedStyle(document.querySelector('.workspace')).gridTemplateColumns,main:rect('.main-column'),stage:rect('.editor-stage'),editor:rect('#editor'),cm:rect('.cm-editor'),scroller:rect('.cm-scroller'),gutters:rect('.cm-gutters'),sidebar:rect('.sidebar'),splitter:rect('[data-resize=sidebar]'),gutter:rect('.cm-breakpoint-gutter')}})()})");
   assert.equal(breakpointState.dots, 1, `gutter click installs a visible breakpoint: ${JSON.stringify({ breakpointPoint, breakpointState })}`);
   await evaluate(`document.querySelector('[data-action="debug-start"]').click()`);
   await waitFor(() => evaluate("document.querySelector('#debug-location').textContent"), (text) => text.includes("Paused at src/main.js:1:"), 10000);
@@ -658,7 +703,7 @@ console.log(total);
   const offlineTransportErrors = browserErrors.slice(offlineErrorStart);
   assert.deepEqual(appErrors, [], `browser emitted application errors before offline simulation: ${appErrors.join("; ")}`);
   assert.ok(offlineTransportErrors.every((error) => error.includes("net::ERR_FAILED")), `unexpected errors while simulating an origin outage: ${offlineTransportErrors.join("; ")}`);
-  console.log(JSON.stringify({ result: "PASS", browser: "Chromium", basePath: "/Browser-IDE/", viewports: viewportResults, checks: ["startup", "lazy-runtime-initial-transfer", "settings-persistence-after-reload", "settings-schema-import-and-json-export", "custom-shortcut-conflict-persistence-and-reset", "responsive-overflow", "accessible-buttons", "dialog-focus-and-escape", "multi-page-preview-query-hash-history-refresh-local-assets-and-responsive-viewports", "folder-picker-cancel-denial-import-binary-and-sync-adapter", "new-project-javascript-run-and-stdin", "runtime-error-and-problems-panel", "JavaScript-infinite-loop-stop", "Python-worker-infinite-loop-stop-and-recovery", "Python-multi-file-import", "Python-micropip-package-install-persistence-cancellation-and-worker-restoration", "remote-runtime-discovery-version-selection-local-fixture", "remote-source-consent-and-local-controlled-executor", "workspace-search", "local-Git-init-stage-commit", "JavaScript-debugger-breakpoint-pause-resume-step-over-into-out-variables-exception-and-stop", "two-live-tab-save-conflict-and-copy", "crash-recovery-after-closing-a-tab", "service-worker-update-and-runtime-cache-migration", "service-worker-offline-reload", "Python-execution-from-cached-runtime-offline"], browserErrors: appErrors, expectedOfflineTransportErrors: offlineTransportErrors, limitation: "The native operating-system picker dialog is not opened by this adapter integration test." }, null, 2));
+  console.log(JSON.stringify({ result: "PASS", browser: "Chromium", basePath: "/Browser-IDE/", viewports: viewportResults, checks: ["startup", "lazy-runtime-initial-transfer", "settings-persistence-after-reload", "settings-schema-import-and-json-export", "custom-shortcut-conflict-persistence-and-reset", "pointer-keyboard-and-fullscreen-panel-controls-with-cross-tab-layout-persistence", "multi-session-virtual-terminal-history-search-and-cross-tab-persistence", "responsive-overflow", "accessible-buttons", "dialog-focus-and-escape", "multi-page-preview-query-hash-history-refresh-local-assets-and-responsive-viewports", "folder-picker-cancel-denial-import-binary-and-sync-adapter", "new-project-javascript-run-and-stdin", "runtime-error-and-problems-panel", "JavaScript-infinite-loop-stop", "Python-worker-infinite-loop-stop-and-recovery", "Python-multi-file-import", "Python-micropip-package-install-persistence-cancellation-and-worker-restoration", "remote-runtime-discovery-version-selection-local-fixture", "remote-source-consent-and-local-controlled-executor", "workspace-search", "local-Git-init-stage-commit", "JavaScript-debugger-breakpoint-pause-resume-step-over-into-out-variables-exception-and-stop", "two-live-tab-save-conflict-and-copy", "crash-recovery-after-closing-a-tab", "service-worker-update-and-runtime-cache-migration", "service-worker-offline-reload", "Python-execution-from-cached-runtime-offline"], browserErrors: appErrors, expectedOfflineTransportErrors: offlineTransportErrors, limitation: "The native operating-system picker dialog is not opened by this adapter integration test." }, null, 2));
 } finally {
   socket?.close();
   browserControl?.socket.close();

@@ -6,7 +6,7 @@ Updated 2026-12-18 from the current source tree and local release checks. This a
 
 The project is a static, local-first browser application built with Vite and CodeMirror. It needs no backend for local editing and remains compatible with GitHub Pages repository subpaths. IndexedDB stores workspaces; localStorage is a fallback. The repository has modules for state, project lifecycle, storage, VFS, import/export, editor/snapshots/diagnostics, search, preview assembly, JavaScript/Python/remote runtimes, runtime orchestration, settings, terminal output/shell, local Git, browser package resolution and event routing.
 
-`src/main.js` remains 2,493 lines. Preview lifecycle/navigation/viewports, editor/runtime settings and transfer, shortcut handling, Python package controls, remote-runtime discovery, language navigation, project lifecycle, runtime execution and event routing have module boundaries. It still owns substantial workspace/project/editor-tab/Git/terminal/search/dialog orchestration and boot wiring. Further extraction remains feasible; task 01 is partial.
+`src/main.js` is now 2,149 lines, down from the previously documented 2,493. Preview lifecycle/navigation/viewports, editor/runtime settings and transfer, shortcut handling, Python package controls, remote-runtime discovery, language navigation, project lifecycle, runtime execution, event routing, Git UI, search/replacement UI, terminal sessions and panel layout have module boundaries. It still owns substantial project creation/import/export, editor-tab, dialog and boot/global-event orchestration. Further extraction remains feasible; task 01 is partial.
 
 The persisted project shape remains backward-compatible (`{ id, name, entries, updatedAt }` plus optional workspace state). IndexedDB compare-and-save protects against an older tab replacing a newer revision. Two actual pages were qualified: the stale page cannot overwrite the first write and can save its edits as a separate project. A forced renderer crash exercises the recovery journal and UI. When IndexedDB is unavailable, localStorage writes require Web Locks; browsers without Web Locks receive a clear safe-write failure instead of an unsafe competing write.
 
@@ -21,17 +21,18 @@ The persisted project shape remains backward-compatible (`{ id, name, entries, u
 - Python uses a dedicated Pyodide worker. Stop terminates the worker, the next run restores persisted requirements, and multi-file imports/stdin/output are covered. Chromium installed `more-itertools==10.5.0`, canceled an infinite loop, recreated the worker and imported the package. Cached base Python execution passed after an origin outage.
 - Browser builds use esbuild-WASM and a pinned package manifest. React/Vue templates were built and interacted with in Chromium. A React workspace added and imported `dayjs@1.11.13` through esm.sh. This validates a useful subset, not npm or Node.js compatibility.
 - A worker-hosted `js-interpreter` debugger genuinely executes an ECMAScript 5 subset with breakpoints, variable/call-stack inspection, step/resume, error reporting and termination. It does not debug TypeScript or support modern JavaScript syntax generally.
-- The terminal is an app-owned VFS shell; it never invokes a host shell. Local Git is a real isomorphic-git repository in browser storage. Remote smart-HTTP clone/fetch/fast-forward pull/push is implemented with ephemeral authentication, explicit trusted CORS proxy configuration, conflict handling and credential-redacted errors. Real operations were tested against a controlled local Git HTTP server; Chromium verified browser clone. Live GitHub auth was not used. Remote execution remains a genuine HTTP adapter tested against localhost fixtures; runtime discovery/version selection uses a separate source-free GET request and execution requires explicit source consent.
+- The terminal is an app-owned VFS shell; it never invokes a host shell. Up to eight workspace sessions retain cwd, bounded command history and transcripts, with search/copy/export. Runtime output still uses the shared Output panel. Local Git is a real isomorphic-git repository in browser storage. Remote smart-HTTP clone/fetch/fast-forward pull/push is implemented with ephemeral authentication, explicit trusted CORS proxy configuration, conflict handling and credential-redacted errors. Real operations were tested against a controlled local Git HTTP server; Chromium verified browser clone. Live GitHub auth was not used. Remote execution remains a genuine HTTP adapter tested against localhost fixtures; runtime discovery/version selection uses a separate source-free GET request and execution requires explicit source consent.
+- Sidebar, preview and terminal panels have bounded pointer/keyboard resizers, saved per-workspace sizes, and collapse controls; the editor has a fullscreen toggle. The search controller now owns UI rendering, navigation, replacement preview, stale-check and undo behavior. Regression tests cover workspace edits and navigation.
 - Service worker precaches the app shell, migrates versioned runtime/dependency cache entries on activation, and deletes only app-owned stale caches after migration. TypeScript declaration files and optional package/runtime resources are cached after first request. Offline startup and cached Python passed in Chromium. First install and uncached resources still need network.
 
 ## Local verification results
 
 | Check | Result |
 | --- | --- |
-| Reproducible install | `npm ci --no-audit` passed. |
-| Unit/integration/smoke | `npm test`: 163 tests passed plus smoke checks. |
+| Reproducible install | `npm ci` passed; zero vulnerabilities were reported during install. |
+| Unit/integration/smoke | `npm test`: 174 tests passed plus smoke checks. |
 | Lint | `npm run lint` passed. |
-| Build | `npm run build` passed. Vite still reports large chunks and Pyodide/js-interpreter Node builtin externalization warnings. |
+| Build | `npm run build` passed for `/Browser-IDE/`. Vite still reports large chunks and Pyodide/js-interpreter Node builtin externalization warnings. |
 | Chromium | `node scripts/browser-qualification.mjs` passed on production output under `/Browser-IDE/`, including settings import/export/persistence, runtimes/cancellation, recovery, query/hash multi-page preview, local Git, package/framework preview, service-worker update/offline and six viewports. No application errors. |
 | Framework, TypeScript navigation and browser Git | `node scripts/framework-preview-smoke.mjs` passed for Go to Definition, Find References and Rename Symbol, React/Vue execution, and authenticated Git clone through a local CORS-enabled smart HTTP server. |
 | Debugger | `node scripts/debugger-smoke.mjs` passed for breakpoint, variable state, step-over and resume; full Chromium suite additionally covers step-into/out, live pause, exception and stop. |
@@ -53,9 +54,9 @@ Residual risk remains: third-party package content is still code the user choose
 
 | Graph | Previous baseline | Current build |
 | --- | ---: | ---: |
-| Static shell | 131,032 B / 38,673 gzip B | 254,366 B / 72,699 gzip B |
-| Editor-ready graph | 454,592 B / 142,628 gzip B | 647,333 B / 198,529 gzip B |
-| Deferred graph | 4,395,834 B / 1,289,747 gzip B | 37,268,262 B / 12,129,421 gzip B |
+| Static shell | 131,032 B / 38,673 gzip B | 272,398 B / 78,024 gzip B |
+| Editor-ready graph | 454,592 B / 142,628 gzip B | 665,365 B / 203,847 gzip B |
+| Deferred graph | 4,395,834 B / 1,289,747 gzip B | 37,268,262 B / 12,129,409 gzip B |
 | TypeScript analysis/transpilation worker | 3,479,653 B / 972,409 gzip B | 3,500,580 B / 977,302 gzip B |
 | TypeScript standard-library declarations | n/a | 1,854,456 B raw / 273,978 gzip B; loaded only on semantic-check request |
 

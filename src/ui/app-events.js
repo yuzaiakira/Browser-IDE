@@ -77,6 +77,14 @@ export function registerApplicationEvents({
     event.preventDefault();
     actions["terminal-command"]?.();
   });
+  $("#terminal-input").addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    const replacement = actions["terminal-history"]?.(event.key === "ArrowUp" ? -1 : 1);
+    if (typeof replacement !== "string") return;
+    event.preventDefault();
+    event.currentTarget.value = replacement;
+  });
+  $("#terminal-search").addEventListener("input", () => actions["terminal-search"]?.());
   $("#command-query").addEventListener("input", () => { state.commandSelection = 0; renderCommandList(); });
   $("#command-query").addEventListener("keydown", (event) => {
     const items = $$(".command-item");
