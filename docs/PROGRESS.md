@@ -1,6 +1,6 @@
 # Browser IDE Progress
 
-Updated 2026-12-18. This implementation continues from `main` at `5a2568f40af30eb0fc85a26e74108fa440e5e265`; the user's current worktree changes have been preserved. The 22-task matrix in [ACCEPTANCE_CRITERIA.md](ACCEPTANCE_CRITERIA.md) is the authoritative status record. Current disposition: 18 COMPLETE and 4 PARTIALLY IMPLEMENTED. Final local qualification is complete; the release commit/push and remote SHA check remain the final action. No workflow, remote CI, or deployment has been run.
+Updated 2026-12-18. This implementation continues from `main` at `5a2568f40af30eb0fc85a26e74108fa440e5e265`; the user's current worktree changes have been preserved. The 22-task matrix in [ACCEPTANCE_CRITERIA.md](ACCEPTANCE_CRITERIA.md) is the authoritative status record. Current disposition: 18 COMPLETE and 4 PARTIALLY IMPLEMENTED. Local qualification passed, and implementation commit `7e98f89b7e7d2d7862645ba444e675058a7c6dc1` was pushed to `origin/main` and verified. This documentation closeout records the final push check. No workflow, remote CI, or deployment has been run.
 
 ## Work completed in this pass
 
@@ -52,4 +52,4 @@ Current deferred assets include the 13,978,850 B esbuild WASM, 10,087,885 B Pyod
 
 ## Release status
 
-All local work is on `main`; the final diff is under review. The pending commit is not pushed yet. After the final commit, the authorized release action is to fetch and inspect `origin/main`, synchronize without force if needed, push once, fetch again, and verify identical commit IDs plus a clean worktree. The final SHA/result is included in the delivery report.
+The implementation commit was pushed to `origin/main` after local qualification, and the remote ref was fetched and verified against local `main`. This final documentation closeout records that result; the final branch SHA and clean-tree check are included in the delivery report.
