@@ -52,6 +52,27 @@ self.onmessage = async ({ data }) => {
       self.postMessage({ id, type, result: result.outputText });
       return;
     }
+    if (type === "debug-transpile") {
+      const result = ts.transpileModule(String(data.code ?? ""), {
+        fileName: String(data.path || "workspace.js"),
+        reportDiagnostics: true,
+        compilerOptions: {
+          allowJs: true,
+          target: ts.ScriptTarget.ES5,
+          module: ts.ModuleKind.CommonJS,
+          jsx: ts.JsxEmit.React,
+          sourceMap: true,
+          inlineSources: true
+        }
+      });
+      const diagnostic = result.diagnostics?.find((item) => item.category === ts.DiagnosticCategory.Error);
+      if (diagnostic) throw new Error(`Debugger compile error: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`);
+      self.postMessage({
+        id, type,
+        result: { javascript: result.outputText, sourceMap: result.sourceMapText ? JSON.parse(result.sourceMapText) : null }
+      });
+      return;
+    }
     const analyze = await loadLibraries();
     if (type === "language") {
       const action = analyze[data.action];

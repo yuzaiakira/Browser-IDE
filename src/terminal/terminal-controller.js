@@ -3,7 +3,7 @@ import { VirtualShell } from "./virtual-shell.js";
 
 /** Owns terminal UI, per-project session state, and VFS shell dispatch. */
 export function createTerminalController({
-  $, state, scheduleWorkspaceStateSave, setStatus, downloadBlob, syncProjectEntries,
+  $, state, projectStore, scheduleWorkspaceStateSave, setStatus, downloadBlob, syncProjectEntries,
   renderWorkspace, setDirty, scheduleSave, openFile, showOutputTab, runActiveFile,
   confirmDelete = (path) => globalThis.confirm(`Remove ${path} from this workspace? This operation will be saved locally.`),
   documentObject = globalThis.document,
@@ -42,13 +42,19 @@ export function createTerminalController({
 
   function persist() {
     if (!state.project) return;
-    const store = currentSessions();
-    state.project.workspaceState = {
-      ...(state.project.workspaceState || {}),
+    persistStore(state.project, currentSessions());
+  }
+
+  function persistStore(project, store) {
+    project.workspaceState = {
+      ...(project.workspaceState || {}),
       terminalSessions: store.snapshot(),
       terminalCwd: store.active()?.cwd || ""
     };
-    scheduleWorkspaceStateSave();
+    if (state.project?.id === project.id) scheduleWorkspaceStateSave();
+    else Promise.resolve(projectStore?.saveWorkspaceState(project.id, project.workspaceState)).catch((error) => {
+      setStatus(`Could not save terminal output: ${error.message || error}`, "error");
+    });
   }
 
   function render() {
@@ -92,6 +98,31 @@ export function createTerminalController({
 
   return {
     render,
+    beginExecution(path, runId) {
+      const project = state.project;
+      if (!project) return null;
+      const store = currentSessions();
+      const sessionId = store.activeId;
+      store.addCommand(`run ${path}`, sessionId);
+      store.append({ text: `Process ${runId} started for ${path}.`, type: "info" }, sessionId);
+      persistStore(project, store);
+      if (projectId === state.project?.id) render();
+      const append = (text, type = "output") => {
+        if (!store.getSession(sessionId)) return false;
+        const safeType = ["error", "info", "success"].includes(type) ? type : "output";
+        store.append({ text: String(text), type: safeType }, sessionId);
+        persistStore(project, store);
+        if (projectId === state.project?.id && store.activeId === sessionId) render();
+        return true;
+      };
+      return {
+        sessionId,
+        append,
+        finish(exitCode, elapsed) {
+          append(`Process exited with code ${exitCode} · ${elapsed} ms.`, exitCode === 0 ? "success" : "error");
+        }
+      };
+    },
     open() { if (state.project) render(); $("#terminal-input").focus(); },
     submit() {
       const input = $("#terminal-input");

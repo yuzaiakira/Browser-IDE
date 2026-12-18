@@ -9,7 +9,7 @@ export class DebugRuntime {
 
   get active() { return Boolean(this.#active); }
 
-  start({ source, path, breakpoints = [], onEvent = () => {} }) {
+  start({ source, path, sourceMap = null, breakpoints = [], onEvent = () => {} }) {
     this.stop(false);
     const worker = this.createWorker();
     const runId = ++this.#sequence;
@@ -26,7 +26,7 @@ export class DebugRuntime {
       onEvent({ type: "done", runId, exitCode: 1 });
       this.#dispose(runId);
     };
-    try { worker.postMessage({ type: "start", runId, source: String(source), path: String(path), breakpoints }); }
+    try { worker.postMessage({ type: "start", runId, source: String(source), path: String(path), sourceMap, breakpoints }); }
     catch (error) {
       this.#dispose(runId);
       throw error;

@@ -1,4 +1,5 @@
 import Interpreter from "js-interpreter";
+import { createSourceMapMapper } from "./source-map.js";
 
 const STATEMENTS = new Set([
   "VariableDeclaration", "FunctionDeclaration", "ExpressionStatement", "ReturnStatement", "ThrowStatement",
@@ -25,6 +26,9 @@ let startedAt = 0;
 let pausedAt = 0;
 let steps = 0;
 let lastBreakpointState = null;
+let mapGeneratedPosition = (line, column) => ({ line, column });
+let lastExecutionLocation = null;
+let lastCallStack = [];
 
 self.onmessage = ({ data }) => {
   if (data?.type === "start") start(data);
@@ -38,6 +42,12 @@ function send(type, extra = {}) {
 function start(data) {
   runId = data.runId;
   filePath = data.path;
+  try { mapGeneratedPosition = data.sourceMap ? createSourceMapMapper(data.sourceMap) : (line, column) => ({ line, column }); }
+  catch (error) {
+    send("exception", { message: error.message || String(error), line: null });
+    send("done", { exitCode: 1 });
+    return;
+  }
   const source = String(data.source || "");
   if (new TextEncoder().encode(source).byteLength > MAX_SOURCE_BYTES) {
     send("exception", { message: "Debugger source is limited to 2 MiB." });
@@ -53,19 +63,34 @@ function start(data) {
   pauseRequested = false;
   resumeState = null;
   lastBreakpointState = null;
+  lastExecutionLocation = null;
+  lastCallStack = [];
   try {
     interpreter = new Interpreter(source, installConsole);
     declaredNames = collectDeclaredNames(interpreter.ast);
     functionNames = collectFunctionNames(interpreter.ast);
-    send("started", { supportedSyntax: "ECMAScript 5" });
+    send("started", { supportedSyntax: "TypeScript-downlevelled single-file JavaScript/TypeScript" });
     tick();
   } catch (error) {
-    send("exception", { message: error.message || String(error), line: Number(error.loc?.line) || null });
+    const mapped = mapGeneratedPosition(Number(error.loc?.line) || 0, Number(error.loc?.column) + 1 || 1);
+    send("exception", { message: error.message || String(error), line: mapped?.line || Number(error.loc?.line) || null });
     send("done", { exitCode: 1 });
   }
 }
 
 function installConsole(instance, globalObject) {
+  // TypeScript's CommonJS downlevel output writes exports and uses
+  // Object.defineProperty for its __esModule marker. Keep these objects
+  // inside the interpreter; never expose the browser worker's globals.
+  const exportsObject = instance.nativeToPseudo({});
+  const moduleObject = instance.nativeToPseudo({});
+  instance.setProperty(moduleObject, "exports", exportsObject);
+  instance.setProperty(globalObject, "exports", exportsObject);
+  instance.setProperty(globalObject, "module", moduleObject);
+  instance.setProperty(globalObject, "require", instance.createNativeFunction(() => {
+    throw new Error("The debugger does not load project or npm modules. Debug a single self-contained file.");
+  }));
+
   const consoleObject = instance.nativeToPseudo({});
   for (const method of ["log", "info", "warn", "error"]) {
     const native = instance.createNativeFunction((...values) => {
@@ -109,9 +134,12 @@ function tick() {
       if (steps >= MAX_STEPS) throw new Error(`Debug execution exceeded ${MAX_STEPS.toLocaleString()} interpreter steps.`);
       const state = interpreter.stateStack.at(-1);
       const node = state?.node;
-      const line = Number(node?.loc?.start?.line) || 0;
-      if (state && STATEMENTS.has(node?.type) && line > 0 && shouldPause(state, line)) {
-        pause(state, line, node);
+      const generatedLine = Number(node?.loc?.start?.line) || 0;
+      const location = mapGeneratedPosition(generatedLine, Number(node?.loc?.start?.column) + 1 || 1);
+      if (location) lastExecutionLocation = location;
+      if (state && STATEMENTS.has(node?.type)) lastCallStack = callStack(state);
+      if (state && location && STATEMENTS.has(node?.type) && location.line > 0 && shouldPause(state, location.line)) {
+        pause(state, location.line, location.column);
         return;
       }
       const advanced = interpreter.step();
@@ -126,10 +154,11 @@ function tick() {
     setTimeout(tick, 0);
   } catch (error) {
     const state = interpreter?.stateStack.at(-1);
+    const mapped = mapGeneratedPosition(Number(state?.node?.loc?.start?.line) || 0, Number(state?.node?.loc?.start?.column) + 1 || 1);
     send("exception", {
       message: error.message || String(error),
-      line: Number(state?.node?.loc?.start?.line) || null,
-      stack: callStack(state)
+      line: lastExecutionLocation?.line || mapped?.line || null,
+      stack: lastCallStack.length ? lastCallStack : callStack(state)
     });
     send("done", { exitCode: 1, steps });
     close();
@@ -147,7 +176,7 @@ function shouldPause(state, line) {
   return false;
 }
 
-function pause(state, line, node) {
+function pause(state, line, column) {
   paused = true;
   pausedAt = Date.now();
   mode = "paused";
@@ -157,7 +186,7 @@ function pause(state, line, node) {
   lastBreakpointState = breakpoints.has(line) ? state : null;
   send("paused", {
     line,
-    column: Number(node.loc?.start?.column) + 1 || 1,
+    column,
     reason: breakpoints.has(line) ? "breakpoint" : "step",
     callStack: callStack(state),
     variables: variables(state),
@@ -182,16 +211,24 @@ function variables(state) {
 }
 
 function callStack(state) {
-  const frames = [{ name: "<script>", path: filePath, line: Number(state?.node?.loc?.start?.line) || pausedLine || 1 }];
+  const topGeneratedLine = Number(state?.node?.loc?.start?.line) || pausedLine || 1;
+  const topGeneratedColumn = Number(state?.node?.loc?.start?.column) + 1 || 1;
+  const topLocation = displayLocation(topGeneratedLine, topGeneratedColumn);
+  const frames = [{ name: "<script>", path: filePath, line: topLocation.line, column: topLocation.column }];
   const seen = new Set();
   for (const frameState of interpreter?.stateStack || []) {
     const node = frameState.node;
     const name = functionNames.get(node);
     if (!name || seen.has(frameState.scope)) continue;
     seen.add(frameState.scope);
-    frames.push({ name, path: filePath, line: Number(node.loc?.start?.line) || 1 });
+    const mapped = displayLocation(Number(node.loc?.start?.line) || 1, Number(node.loc?.start?.column) + 1 || 1);
+    frames.push({ name, path: filePath, line: mapped.line, column: mapped.column });
   }
   return frames.slice(-32).reverse();
+}
+
+function displayLocation(line, column) {
+  return mapGeneratedPosition(line, column) || lastExecutionLocation || { line: Math.max(1, line), column: Math.max(1, column) };
 }
 
 function collectDeclaredNames(ast) {
@@ -261,4 +298,7 @@ function close() {
   interpreter = null;
   declaredNames.clear();
   breakpoints.clear();
+  mapGeneratedPosition = (line, column) => ({ line, column });
+  lastExecutionLocation = null;
+  lastCallStack = [];
 }

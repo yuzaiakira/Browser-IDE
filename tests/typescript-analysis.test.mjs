@@ -47,6 +47,21 @@ test("TypeScript analysis catches a missing local import but treats unresolved n
   assert.equal(diagnostics.some((item) => /Cannot find module 'a-browser-package'/.test(item.message)), false, JSON.stringify(diagnostics));
 });
 
+test("JavaScript semantic diagnostics follow imported JSDoc types and report unused locals", async () => {
+  const analyze = createTypeScriptWorkspaceAnalyzer(ts, await readDefaultLibraries());
+  const diagnostics = analyze([
+    { path: "src/math.js", kind: "file", content: "/** @param {number} value */\nexport function double(value) { return value * 2; }\n" },
+    { path: "src/main.js", kind: "file", content: 'import { double } from "./math.js";\nconst result = double("3");\nconst unusedValue = 1;\nconsole.log(result);\n' }
+  ]);
+  const mismatch = diagnostics.find((item) => item.path === "src/main.js" && item.code === 2345);
+  assert.ok(mismatch, JSON.stringify(diagnostics));
+  assert.equal(mismatch.line, 2);
+  assert.ok(mismatch.column > 1);
+  const unused = diagnostics.find((item) => item.path === "src/main.js" && item.code === 6133);
+  assert.ok(unused, JSON.stringify(diagnostics));
+  assert.equal(unused.severity, "warning");
+});
+
 test("language-service navigation resolves definitions, references, symbols, and cross-file rename locations", async () => {
   const analyze = createTypeScriptWorkspaceAnalyzer(ts, await readDefaultLibraries());
   const files = [
@@ -109,4 +124,16 @@ test("TypeScript worker controller ignores stale analysis results and disposes p
   controller.dispose();
   await assert.rejects(pending, /stopped/);
   assert.equal(workers[0].terminated, true);
+});
+
+test("debug transpilation requests keep source maps and the original workspace path", async () => {
+  const worker = { messages: [], postMessage(message) { this.messages.push(message); }, terminate() {} };
+  const controller = createTypeScriptAnalysisController({ workerFactory: () => worker });
+  const pending = controller.transpileForDebugging("const answer: number = 42;", "src/main.ts", { projectId: "debug-project" });
+  const request = worker.messages[0];
+  assert.equal(request.type, "debug-transpile");
+  assert.equal(request.path, "src/main.ts");
+  worker.onmessage({ data: { id: request.id, type: request.type, result: { javascript: "var answer = 42;", sourceMap: { version: 3 } } } });
+  assert.deepEqual(await pending, { javascript: "var answer = 42;", sourceMap: { version: 3 } });
+  controller.dispose();
 });

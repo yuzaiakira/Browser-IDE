@@ -3,18 +3,19 @@ import { DEFAULT_KEYBOARD_SHORTCUTS, KEYBOARD_SHORTCUTS_KEY, loadKeyboardShortcu
 import { loadPreviewPreferences, normalizePreviewPreferences, PREVIEW_PREFERENCES_KEY } from "../preview/viewport-controller.js";
 
 export const SETTINGS_BUNDLE_SCHEMA = "browser-ide-settings";
-export const SETTINGS_BUNDLE_VERSION = 1;
+export const SETTINGS_BUNDLE_VERSION = 2;
 
 const MAX_BUNDLE_CHARACTERS = 32_000;
 const PERSISTED_KEYS = Object.freeze([EDITOR_SETTINGS_KEY, KEYBOARD_SHORTCUTS_KEY, PREVIEW_PREFERENCES_KEY]);
 
-export function createSettingsBundle(storage = safeStorage()) {
+export function createSettingsBundle(storage = safeStorage(), layout = null) {
   return {
     schema: SETTINGS_BUNDLE_SCHEMA,
     version: SETTINGS_BUNDLE_VERSION,
     editor: loadEditorSettings(storage),
     shortcuts: loadKeyboardShortcuts(storage),
-    preview: loadPreviewPreferences(storage)
+    preview: loadPreviewPreferences(storage),
+    layout: validateLayout(layout || DEFAULT_LAYOUT)
   };
 }
 
@@ -25,16 +26,18 @@ export function parseSettingsBundle(input) {
   let value;
   try { value = typeof input === "string" ? JSON.parse(input) : input; }
   catch { throw new Error("Settings file is not valid JSON."); }
-  if (!isRecord(value) || value.schema !== SETTINGS_BUNDLE_SCHEMA || value.version !== SETTINGS_BUNDLE_VERSION) {
+  if (!isRecord(value) || value.schema !== SETTINGS_BUNDLE_SCHEMA || ![1, SETTINGS_BUNDLE_VERSION].includes(value.version)) {
     throw new Error(`Unsupported settings format. Expected ${SETTINGS_BUNDLE_SCHEMA} version ${SETTINGS_BUNDLE_VERSION}.`);
   }
-  if (!hasOnlyKeys(value, ["schema", "version", "editor", "shortcuts", "preview"])) {
+  const allowedFields = value.version === 1 ? ["schema", "version", "editor", "shortcuts", "preview"] : ["schema", "version", "editor", "shortcuts", "preview", "layout"];
+  if (!hasOnlyKeys(value, allowedFields)) {
     throw new Error("Settings file contains unsupported fields.");
   }
   const editor = validateEditor(value.editor);
   const shortcuts = validateShortcuts(value.shortcuts);
   const preview = validatePreview(value.preview);
-  return { schema: SETTINGS_BUNDLE_SCHEMA, version: SETTINGS_BUNDLE_VERSION, editor, shortcuts, preview };
+  const layout = value.version === 1 ? null : validateLayout(value.layout);
+  return { schema: SETTINGS_BUNDLE_SCHEMA, version: SETTINGS_BUNDLE_VERSION, editor, shortcuts, preview, layout };
 }
 
 export function persistSettingsBundle(storage, input) {
@@ -88,6 +91,24 @@ function validatePreview(value) {
     throw new Error("Settings file has an unsupported preview viewport value.");
   }
   return normalized;
+}
+
+const DEFAULT_LAYOUT = Object.freeze({ sidebar: 255, right: 345, console: 232, sidebarCollapsed: false, rightCollapsed: false });
+
+function validateLayout(value) {
+  if (!isRecord(value) || !hasOnlyKeys(value, Object.keys(DEFAULT_LAYOUT))) {
+    throw new Error("Settings file has invalid workspace layout preferences.");
+  }
+  const limits = { sidebar: [180, 420], right: [240, 620], console: [120, 520] };
+  for (const [key, [min, max]] of Object.entries(limits)) {
+    if (!Number.isInteger(value[key]) || value[key] < min || value[key] > max) {
+      throw new Error(`Settings file has an invalid ${key} panel size.`);
+    }
+  }
+  for (const key of ["sidebarCollapsed", "rightCollapsed"]) {
+    if (typeof value[key] !== "boolean") throw new Error(`Settings file has an invalid ${key} layout preference.`);
+  }
+  return { ...value };
 }
 
 function hasOnlyKeys(value, allowed) {

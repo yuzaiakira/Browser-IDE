@@ -6,10 +6,10 @@ import reactDomRuntime from "../../node_modules/react-dom/umd/react-dom.producti
 import vueRuntime from "../../node_modules/vue/dist/vue.runtime.global.prod.js?raw";
 import nanoidModule from "../../node_modules/nanoid/index.browser.js?raw";
 import nanoidAlphabetModule from "../../node_modules/nanoid/url-alphabet/index.js?raw";
-import { packageNameFromSpecifier, readWorkspacePackage } from "../workspace/browser-dependencies.js";
+import { exactPackageVersion, nodeBuiltinName, packageNameFromSpecifier, readWorkspacePackage } from "../workspace/browser-dependencies.js";
+import { BROWSER_PACKAGE_LOCK_PATH, createBrowserPackageLock, sha256Integrity, validateBrowserPackageLock } from "../workspace/browser-package-lock.js";
 
 const EXTENSIONS = [".tsx", ".ts", ".jsx", ".js", ".mjs", ".json", ".css", ".vue"];
-const PACKAGE_VERSION = /^[~^]?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
 const PACKAGE_CDN = "https://esm.sh";
 const MAX_BUILD_FILES = 2_000;
 const MAX_INPUT_BYTES = 50 * 1024 * 1024;
@@ -55,9 +55,11 @@ function resolveWorkspaceFile(files, importer, specifier) {
 }
 
 function dependencyError(specifier, dependencies) {
+  const builtin = nodeBuiltinName(specifier);
+  if (builtin) return `Node.js built-in module "${builtin}" is not supported in this browser runtime. Use a browser-compatible package or remove the import.`;
   const packageName = packageNameFromSpecifier(specifier);
   if (!packageName) return `Unsupported or unsafe module import: ${specifier}`;
-  const version = String(dependencies[packageName] || "").match(PACKAGE_VERSION)?.[1];
+  const version = exactPackageVersion(dependencies[packageName]);
   if (!version) return `Package "${packageName}" must be declared in package.json with a pinned version before it can be bundled.`;
   return null;
 }
@@ -66,7 +68,7 @@ function packageUrl(specifier, dependencies) {
   const packageName = packageNameFromSpecifier(specifier);
   const error = dependencyError(specifier, dependencies);
   if (error) throw new Error(error);
-  const version = String(dependencies[packageName]).match(PACKAGE_VERSION)[1];
+  const version = exactPackageVersion(dependencies[packageName]);
   const packagePath = packageName.split("/").map(encodeURIComponent).join("/");
   const subpath = specifier.slice(packageName.length).split("?")[0];
   if (subpath && !/^\/(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+$/.test(subpath)) throw new Error(`Unsupported package subpath: ${specifier}`);
@@ -77,7 +79,7 @@ function packageUrl(specifier, dependencies) {
 
 function localPackage(specifier, dependencies) {
   const packageName = packageNameFromSpecifier(specifier);
-  const version = String(dependencies[packageName] || "").match(PACKAGE_VERSION)?.[1];
+  const version = exactPackageVersion(dependencies[packageName]);
   if (!packageName || LOCAL_PACKAGE_VERSIONS[packageName] !== version) return null;
   if (packageName === "react" && ["react", "react/jsx-runtime", "react/jsx-dev-runtime"].includes(specifier)) return packageName === "react" ? specifier : "react/jsx-runtime";
   if (packageName === "react-dom" && ["react-dom", "react-dom/client"].includes(specifier)) return specifier;
@@ -168,6 +170,10 @@ async function bundleProject({ entryPath, entries }) {
   const packageInfo = readWorkspacePackage(entries);
   if (packageInfo.error) throw new Error(packageInfo.error);
   const dependencies = packageInfo.dependencies;
+  const lockEntry = entries.find((entry) => entry?.kind === "file" && entry.path === BROWSER_PACKAGE_LOCK_PATH);
+  const savedLock = lockEntry ? validateBrowserPackageLock(lockEntry.content, dependencies) : null;
+  const lockedModules = new Map((savedLock?.modules || []).map((module) => [module.requested, module]));
+  const resolvedModules = new Map();
   const vueStyles = [];
   const bundledPackages = new Set();
 
@@ -231,7 +237,14 @@ async function bundleProject({ entryPath, entries }) {
           if (!response.ok) return { errors: [{ text: `Dependency module request failed (${response.status}): ${args.path}` }] };
           try { checkedRemoteUrl(response.url); }
           catch (error) { return { errors: [{ text: error.message }] }; }
-          return { contents: await response.text(), loader: "js" };
+          const contents = await response.text();
+          const integrity = await sha256Integrity(contents);
+          const existing = lockedModules.get(args.path);
+          if (existing && existing.integrity !== integrity) {
+            return { errors: [{ text: `Dependency integrity changed for ${args.path}. Review the package change, then remove ${BROWSER_PACKAGE_LOCK_PATH} to regenerate the lock.` }] };
+          }
+          resolvedModules.set(args.path, { requested: args.path, resolved: response.url, integrity });
+          return { contents, loader: "js" };
         });
         buildContext.onLoad({ filter: /.*/, namespace: "local-package" }, (args) => packageShim(args.path) || { errors: [{ text: `Unsupported bundled dependency entry: ${args.path}` }] });
         buildContext.onLoad({ filter: /.*/, namespace: "workspace" }, (args) => {
@@ -269,7 +282,8 @@ async function bundleProject({ entryPath, entries }) {
     css,
     warnings: formatMessages(result.warnings),
     outputBytes,
-    inputCount: Object.keys(result.metafile.inputs).length
+    inputCount: Object.keys(result.metafile.inputs).length,
+    lockfile: Object.keys(dependencies).length ? createBrowserPackageLock(dependencies, [...resolvedModules.values()]) : null
   };
 }
 

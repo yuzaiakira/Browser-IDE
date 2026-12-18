@@ -41,7 +41,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         self.send_response(200)
-        self.send_header("Content-Type", mimetypes.guess_type(target.name)[0] or "application/octet-stream")
+        mime_type = "text/javascript" if target.suffix == ".mjs" else mimetypes.guess_type(target.name)[0]
+        self.send_header("Content-Type", mime_type or "application/octet-stream")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()

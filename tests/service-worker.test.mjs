@@ -10,15 +10,21 @@ function makeServiceWorker({ offline = false } = {}) {
   const cacheData = new Map();
   const appBase = "https://ide.example/Browser-IDE/";
   let offlineMode = offline;
+  let cacheWriteError = false;
+  let cacheOpenError = false;
   const requestUrl = (request) => new URL(typeof request === "string" ? request : request.url, `${appBase}sw.js`).href;
   const cacheStorage = {
     async open(name) {
+      if (cacheOpenError) throw new Error("cache unavailable");
       if (!cacheData.has(name)) cacheData.set(name, new Map());
       const entries = cacheData.get(name);
       return {
         async add(input) { const response = await network(new Request(requestUrl(input))); await this.put(input, response); },
         async addAll(inputs) { await Promise.all(inputs.map((input) => this.add(input))); },
-        async put(input, response) { entries.set(requestUrl(input), response.clone()); },
+        async put(input, response) {
+          if (cacheWriteError) throw new Error("quota exceeded");
+          entries.set(requestUrl(input), response.clone());
+        },
         async match(input, options = {}) {
           const url = requestUrl(input);
           if (entries.has(url)) return entries.get(url).clone();
@@ -54,6 +60,8 @@ function makeServiceWorker({ offline = false } = {}) {
     scope,
     cacheData,
     setOffline(value) { offlineMode = value; },
+    setCacheWriteError(value) { cacheWriteError = value; },
+    setCacheOpenError(value) { cacheOpenError = value; },
     async dispatch(name, event = {}) {
       const pending = [];
       event.waitUntil = (promise) => pending.push(promise);
@@ -117,6 +125,23 @@ test("external dependency responses are cached for later offline use", async () 
   const offlineWorker = makeServiceWorker({ offline: true });
   offlineWorker.cacheData.set("browser-ide-external", worker.cacheData.get("browser-ide-external"));
   const response = await offlineWorker.dispatch("fetch", { request: { method: "GET", url: "https://esm.sh/react@18.3.1" } });
+  assert.match(await response.text(), /value = 42/);
+});
+
+test("successful online responses remain available when optional cache writes fail", async () => {
+  const worker = makeServiceWorker();
+  worker.setCacheWriteError(true);
+  const response = await worker.dispatch("fetch", { request: { method: "GET", url: "https://esm.sh/dayjs@1.11.13" } });
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /value = 42/);
+  assert.equal(worker.cacheData.get("browser-ide-external")?.size || 0, 0);
+});
+
+test("successful online responses remain available when cache opening fails", async () => {
+  const worker = makeServiceWorker();
+  worker.setCacheOpenError(true);
+  const response = await worker.dispatch("fetch", { request: { method: "GET", url: "https://esm.sh/dayjs@1.11.13" } });
+  assert.equal(response.status, 200);
   assert.match(await response.text(), /value = 42/);
 });
 

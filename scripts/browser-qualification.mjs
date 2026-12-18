@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { activatePreviewButton } from "./cdp-preview-interaction.mjs";
 
 const root = path.resolve("dist");
-const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".webmanifest": "application/manifest+json", ".svg": "image/svg+xml", ".wasm": "application/wasm" };
+const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".webmanifest": "application/manifest+json", ".svg": "image/svg+xml", ".wasm": "application/wasm" };
 const remoteRequests = [];
 const runtimeDiscoveryRequests = [];
 const serverSockets = new Set();
@@ -18,6 +18,11 @@ const server = createServer(async (request, response) => {
   try {
     if (networkUnavailable) { response.destroy(); return; }
     const url = new URL(request.url, "http://localhost");
+    if (request.method === "GET" && url.pathname === "/axe-core.js") {
+      response.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
+      response.end(await readFile(path.resolve("node_modules/axe-core/axe.min.js")));
+      return;
+    }
     if (request.method === "GET" && url.pathname === "/runtimes") {
       runtimeDiscoveryRequests.push({ method: request.method, url: url.pathname });
       response.writeHead(200, { "content-type": "application/json" });
@@ -48,11 +53,10 @@ const server = createServer(async (request, response) => {
     response.writeHead(404); response.end("Not found");
   }
 });
-server.on("connection", (socket) => {
-  serverSockets.add(socket);
-  socket.once("close", () => serverSockets.delete(socket));
+server.on("connection", (connection) => {
+  serverSockets.add(connection);
+  connection.once("close", () => serverSockets.delete(connection));
 });
-
 const temp = await mkdtemp(path.join(os.tmpdir(), "browser-ide-e2e-"));
 let browser;
 let socket;
@@ -87,7 +91,10 @@ try {
   await browserControl.command("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloadsPath, eventsEnabled: true });
   socket.addEventListener("message", (event) => {
     const message = JSON.parse(event.data);
-    if (message.method === "Runtime.exceptionThrown") browserErrors.push(message.params.exceptionDetails.text || "Uncaught browser exception");
+    if (message.method === "Runtime.exceptionThrown") {
+      const details = message.params.exceptionDetails;
+      browserErrors.push(details.exception?.description || details.text || "Uncaught browser exception");
+    }
     if (message.method === "Log.entryAdded" && message.params.entry.level === "error") browserErrors.push(message.params.entry.text);
     if (message.id && pending.has(message.id)) {
       const { resolve, reject, method } = pending.get(message.id); pending.delete(message.id);
@@ -100,8 +107,15 @@ try {
   await waitFor(() => evaluate("Boolean(document.querySelector('#editor .cm-editor')) && document.querySelector('#status-message')?.textContent === 'Ready'"), Boolean, 25000);
   assert.equal(await evaluate("location.pathname"), "/Browser-IDE/", "app loads at the Pages repository subpath");
   assert.ok(await evaluate("document.querySelectorAll('#file-tree [role=treeitem]').length") > 0, "workspace tree renders");
+  await evaluate("new Promise((resolve,reject)=>{const script=document.createElement('script');script.src='/axe-core.js';script.onload=resolve;script.onerror=()=>reject(new Error('Could not load axe-core for the local accessibility audit'));document.head.append(script)})");
+  const axeTags = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
+  const startupAccessibility = await evaluate(`axe.run(document,{runOnly:{type:"tag",values:${JSON.stringify(axeTags)}}}).then(({violations})=>violations.map(({id,impact,help,nodes})=>({id,impact,help,targets:nodes.map(({target})=>target)})))`);
+  const seriousStartupViolations = startupAccessibility.filter((violation) => ["critical", "serious"].includes(violation.impact));
+  assert.deepEqual(seriousStartupViolations, [], `startup has no critical or serious WCAG violations: ${JSON.stringify(seriousStartupViolations)}`);
   const startupResources = await evaluate("performance.getEntriesByType('resource').map((entry)=>new URL(entry.name).pathname)");
   assert.equal(startupResources.some((pathname) => /\/pyodide\/|typescript-|esbuild-.*\.wasm/.test(pathname)), false, "Python, TypeScript, and bundler runtimes stay out of initial startup");
+  assert.equal(startupResources.some((pathname) => /project-templates|preview-builder/.test(pathname)), false, "project templates and preview tooling load only when those workflows are opened");
+  assert.equal(startupResources.some((pathname) => /git-ui-controller|search-controller|debugger-controller|python-package-controller|remote-runtime-controller|runtime-orchestrator/.test(pathname)), false, "Git, search, debugger, remote runtime, Python package UI, and runtime orchestration load on demand");
 
   const viewports = [[1920, 1080], [1440, 900], [1280, 720], [1024, 768], [768, 1024], [390, 844]];
   const viewportResults = [];
@@ -115,6 +129,7 @@ try {
     viewportResults.push(`${width}x${height}`);
   }
   await command("Emulation.clearDeviceMetricsOverride");
+  await command("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 
   const sidebarResizeStart = await evaluate("(() => {const handle=document.querySelector('[data-resize=sidebar]');const rect=handle.getBoundingClientRect();return {x:rect.left+2,y:rect.top+rect.height/2,width:parseFloat(getComputedStyle(document.querySelector('.workspace')).getPropertyValue('--sidebar'))}})()");
   await command("Input.dispatchMouseEvent", { type: "mouseMoved", x: sidebarResizeStart.x, y: sidebarResizeStart.y });
@@ -134,6 +149,9 @@ try {
 
   await evaluate("document.querySelector('[data-action=\"settings\"]')?.click()");
   await waitFor(() => evaluate("!document.querySelector('#settings-modal').hidden"), Boolean, 3000);
+  const settingsAccessibility = await evaluate(`axe.run(document,{runOnly:{type:"tag",values:${JSON.stringify(axeTags)}}}).then(({violations})=>violations.map(({id,impact,help,nodes})=>({id,impact,help,targets:nodes.map(({target})=>target)})))`);
+  const seriousSettingsViolations = settingsAccessibility.filter((violation) => ["critical", "serious"].includes(violation.impact));
+  assert.deepEqual(seriousSettingsViolations, [], `settings dialog has no critical or serious WCAG violations: ${JSON.stringify(seriousSettingsViolations)}`);
   await evaluate("document.querySelector('#editor-theme').value='light'; document.querySelector('#editor-font-size').value='17'; document.querySelector('#editor-tab-size').value='4'; document.querySelector('#editor-word-wrap').checked=true; document.querySelector('#editor-line-numbers').checked=false; document.querySelector('#workspace-editor-settings').checked=true; document.querySelector('[data-action=\"save-editor-settings\"]').click()");
   await waitFor(() => evaluate("document.querySelector('#editor .cm-editor')?.dataset.theme === 'light' && getComputedStyle(document.querySelector('#editor .cm-scroller')).fontSize === '17px'"), Boolean, 5000);
   await waitFor(() => evaluate("document.querySelector('#status-message').textContent === 'Editor settings applied'"), Boolean, 5000);
@@ -164,7 +182,7 @@ try {
   await evaluate("document.querySelector('[data-action=\"settings\"]')?.click(); document.querySelector('[data-action=\"shortcuts-reset\"]').click()");
   assert.equal(await evaluate("JSON.parse(localStorage.getItem('browser-ide-keyboard-shortcuts')).palette"), "Mod+P", "shortcut defaults can be restored and persist");
   await evaluate(`(() => {
-    const bundle={schema:"browser-ide-settings",version:1,editor:JSON.parse(localStorage.getItem("browser-ide-editor-settings")),shortcuts:JSON.parse(localStorage.getItem("browser-ide-keyboard-shortcuts")),preview:JSON.parse(localStorage.getItem("browser-ide-preview-preferences"))};
+    const bundle={schema:"browser-ide-settings",version:2,editor:JSON.parse(localStorage.getItem("browser-ide-editor-settings")),shortcuts:JSON.parse(localStorage.getItem("browser-ide-keyboard-shortcuts")),preview:JSON.parse(localStorage.getItem("browser-ide-preview-preferences")),layout:{sidebar:300,right:360,console:240,sidebarCollapsed:false,rightCollapsed:false}};
     bundle.editor.fontSize=16;
     bundle.shortcuts.palette="Mod+J";
     bundle.preview={mode:"custom",width:720,height:900};
@@ -174,9 +192,10 @@ try {
     input.files=transfer.files;
     input.dispatchEvent(new Event("change",{bubbles:true}));
   })()`);
-  await waitFor(() => evaluate("document.querySelector('#status-message').textContent"), (message) => message === "Settings imported and applied", 5000);
+  await waitFor(() => evaluate("document.querySelector('#status-message').textContent"), (message) => message === "Settings and workspace layout imported and applied", 5000);
   await waitFor(() => evaluate("document.querySelector('#editor .cm-scroller') ? getComputedStyle(document.querySelector('#editor .cm-scroller')).fontSize : null"), (fontSize) => fontSize === "16px", 5000);
   assert.deepEqual(await evaluate("(() => {const scroller=document.querySelector('#editor .cm-scroller');return {fontSize:scroller?getComputedStyle(scroller).fontSize:null,shortcut:JSON.parse(localStorage.getItem('browser-ide-keyboard-shortcuts')).palette,previewWidth:document.querySelector('#preview-frame').style.width,previewMode:document.querySelector('#preview-viewport').value}})()"), { fontSize: "16px", shortcut: "Mod+J", previewWidth: "720px", previewMode: "custom" }, "validated settings import persists and applies editor, shortcut and preview preferences");
+  assert.deepEqual(await evaluate("({sidebar:parseFloat(getComputedStyle(document.querySelector('.workspace')).getPropertyValue('--sidebar')),right:parseFloat(getComputedStyle(document.querySelector('.workspace')).getPropertyValue('--right')),console:parseFloat(getComputedStyle(document.querySelector('.main-column')).getPropertyValue('--console-height'))})"), { sidebar: 300, right: 360, console: 240 }, "imported layout preferences are applied to the active project");
   await evaluate("document.querySelector('[data-action=\"export-settings\"]')?.click()");
   const exportedSettings = await waitFor(async () => {
     try { return await readFile(path.join(downloadsPath, "browser-ide-settings.json"), "utf8"); }
@@ -185,6 +204,7 @@ try {
   const settingsBundle = JSON.parse(exportedSettings);
   assert.equal(settingsBundle.schema, "browser-ide-settings", "settings export downloads a versioned JSON bundle");
   assert.equal(settingsBundle.editor.fontSize, 16, "settings export contains the imported editor preferences");
+  assert.deepEqual(settingsBundle.layout, { sidebar: 300, right: 360, console: 240, sidebarCollapsed: false, rightCollapsed: false }, "settings export contains the current project layout");
   assert.equal(Object.hasOwn(settingsBundle, "runtimeEndpoint"), false, "settings export excludes remote runtime endpoints");
   await evaluate("document.querySelector('[data-action=\"editor-settings-reset\"]')?.click(); document.querySelector('#workspace-editor-settings').checked=false; document.querySelector('[data-action=\"save-editor-settings\"]')?.click(); document.querySelector('[data-action=\"shortcuts-reset\"]')?.click(); document.querySelector('[data-action=\"reset-preview-viewport\"]')?.click()");
   await waitFor(() => evaluate("document.querySelector('#editor .cm-editor')?.dataset.theme === 'dark' && Boolean(document.querySelector('#editor .cm-lineNumbers'))"), Boolean, 5000);
@@ -304,7 +324,9 @@ try {
   await createWorkspaceFile("pages/about.html", '<!doctype html><html><head><title>Qualification About</title><link rel="stylesheet" href="../style.css"></head><body><h1 id="team">About page</h1><img id="local-mark" src="../assets/mark.svg"><a id="home-link" href="/index.html?from=about#home">Home</a></body></html>');
   await createWorkspaceFile("assets/mark.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>');
   await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"index.html\"]')?.click(); document.querySelector('[data-action=\"run\"]')?.click()");
-  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("Qualification Home"), 10000);
+  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("index.html"), 10000);
+  const beforeAboutNavigation = await evaluatePreview("({route:window.__BROWSER_IDE_ROUTE__,href:document.querySelector('#about-link')?.getAttribute('href')||null})");
+  assert.deepEqual(beforeAboutNavigation, { route: { path: "index.html", search: "", hash: "" }, href: "pages/about.html?tab=team#team" }, `the active preview frame is the home page before local navigation: ${JSON.stringify(beforeAboutNavigation)}`);
   await evaluate("(()=>{const viewport=document.querySelector('#preview-viewport'); viewport.value='mobile'; viewport.dispatchEvent(new Event('change',{bubbles:true}))})()");
   assert.deepEqual(await evaluate("({mode:document.querySelector('.preview-frame-wrap').dataset.viewport,width:document.querySelector('#preview-frame').style.width,height:document.querySelector('#preview-frame').style.height})"), { mode: "mobile", width: "390px", height: "844px" }, "mobile simulation sets the preview frame's real CSS viewport");
   await evaluate("(()=>{const viewport=document.querySelector('#preview-viewport'); viewport.value='custom'; viewport.dispatchEvent(new Event('change',{bubbles:true})); const width=document.querySelector('#preview-viewport-width'); const height=document.querySelector('#preview-viewport-height'); width.value='640'; height.value='900'; width.dispatchEvent(new Event('change',{bubbles:true}))})()");
@@ -318,18 +340,24 @@ try {
   await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await waitFor(() => evaluate("document.querySelector('#modal-backdrop').hidden"), Boolean, 3000);
   await evaluatePreview("document.querySelector('#about-link').click()");
-  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("pages/about.html?tab=team#team"), 10000);
+  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("pages/about.html?tab=team#team"), 10000)
+    .catch(async (error) => { const frame = await evaluatePreview("({title:document.title,route:window.__BROWSER_IDE_ROUTE__,href:location.href,link:document.querySelector('#about-link')?.getAttribute('href')||null})").catch((inner) => ({error:inner.message})); throw new Error(`${error.message}; parent=${JSON.stringify(await evaluate("({address:document.querySelector('#preview-address').textContent,output:document.querySelector('#console-output').textContent.slice(-600),status:document.querySelector('#status-message').textContent})"))}; frame=${JSON.stringify(frame)}`); });
   assert.equal(await evaluate("document.querySelector('[data-action=\"preview-back\"]').disabled"), false, "local page navigation enables preview Back");
   const aboutPage = await evaluatePreview("({heading:document.querySelector('h1')?.textContent,imageWidth:document.querySelector('#local-mark')?.naturalWidth,bodyColor:getComputedStyle(document.body).color,route:window.__BROWSER_IDE_ROUTE__})");
   assert.deepEqual(aboutPage, { heading: "About page", imageWidth: 8, bodyColor: "rgb(35, 49, 92)", route: { path: "pages/about.html", search: "?tab=team", hash: "#team" } }, "nested local navigation resolves route state, stylesheet, and SVG asset");
   await evaluate("document.querySelector('[data-action=\"preview-back\"]')?.click()");
-  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("Qualification Home"), 10000);
+  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("index.html"), 10000);
   await evaluate("document.querySelector('[data-action=\"preview-forward\"]')?.click()");
   await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("pages/about.html?tab=team#team"), 10000);
+  const beforeRootNavigation = await evaluatePreview("({route:window.__BROWSER_IDE_ROUTE__,href:document.querySelector('#home-link')?.getAttribute('href')||null})");
+  assert.deepEqual(beforeRootNavigation, { route: { path: "pages/about.html", search: "?tab=team", hash: "#team" }, href: "/index.html?from=about#home" }, `the active preview frame is the about page before root-relative navigation: ${JSON.stringify(beforeRootNavigation)}`);
   await evaluatePreview("document.querySelector('#home-link').click()");
-  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("index.html?from=about#home"), 10000);
+  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("index.html?from=about#home"), 10000)
+    .catch(async (error) => { throw new Error(`${error.message}; preview=${JSON.stringify(await evaluate("({address:document.querySelector('#preview-address').textContent,output:document.querySelector('#console-output').textContent.slice(-600),status:document.querySelector('#status-message').textContent})"))}`); });
   assert.equal(await evaluate("document.querySelector('[data-action=\"preview-back\"]').disabled"), false, "root-relative links are included in preview history");
-  await evaluate("document.querySelector('[data-action=\"preview-back\"]')?.click(); document.querySelector('[data-action=\"refresh-preview\"]')?.click()");
+  await evaluate("document.querySelector('[data-action=\"preview-back\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("pages/about.html?tab=team#team"), 10000);
+  await evaluate("document.querySelector('[data-action=\"refresh-preview\"]')?.click()");
   await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("pages/about.html?tab=team#team"), 10000);
   await evaluate("document.querySelector('#preview-viewport').value='responsive'; document.querySelector('#preview-viewport').dispatchEvent(new Event('change',{bubbles:true}))");
   assert.equal(await evaluate("document.querySelector('.preview-frame-wrap').classList.contains('simulated-viewport')"), false, "Responsive mode returns the preview to the panel size");
@@ -366,6 +394,16 @@ try {
   await evaluate("document.querySelector('[data-action=\"run\"]')?.click()");
   await waitFor(() => evaluate("document.querySelector('#console-output').textContent.includes('second line')"), Boolean, 10000);
   assert.match(await evaluate("document.querySelector('#console-output').textContent"), /first line[\s\S]*second line[\s\S]*exited with code 0/, "JavaScript worker consumes multiple lines of program input");
+  await evaluate("document.querySelector('#stdin-input').value=''");
+  await replaceEditor("const answer = await readLine(); console.log('interactive ' + answer);");
+  await evaluate("document.querySelector('[data-action=\"run\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#runtime-label').textContent"), (label) => label.startsWith("Running main.js"), 5000);
+  await evaluate("document.querySelector('#stdin-input').value='sent while running'; document.querySelector('[data-action=\"send-stdin\"]').click()");
+  await waitFor(() => evaluate("document.querySelector('#console-output').textContent.includes('interactive sent while running')"), Boolean, 10000);
+  await waitFor(() => evaluate("document.querySelector('#runtime-label').textContent === 'Ready'"), Boolean, 10000);
+  await evaluate("document.querySelector('[data-console-tab=\"terminal\"]').click()");
+  assert.match(await evaluate("document.querySelector('#terminal-history').textContent"), /interactive sent while running[\s\S]*Process exited with code 0/, "execution stdout and status persist in the active terminal session");
+  await evaluate("document.querySelector('[data-console-tab=\"output\"]').click()");
   await replaceEditor("throw new Error('browser qualification failure');");
   await evaluate("document.querySelector('[data-action=\"run\"]')?.click()");
   await waitFor(() => evaluate("document.querySelector('#console-output').textContent.includes('exited with code 1')"), Boolean, 10000);
@@ -380,7 +418,6 @@ try {
 
   await evaluate("document.querySelector('#stdin-input').value=''");
   await replaceEditor('console.log("Hello from your new project!");');
-  console.log("Chromium qualification: JavaScript worker stop passed; testing Python worker");
 
   await evaluate("window.prompt=()=> 'src/loop.py'; document.querySelector('[data-action=\"new-file\"]')?.click()");
   await waitFor(() => evaluate("document.querySelector('#current-language').textContent"), (language) => language === "Python", 10000);
@@ -392,7 +429,6 @@ try {
   assert.equal(await evaluate("Boolean(document.querySelector('#editor .cm-editor'))"), true, "Python execution in a worker leaves the editor responsive");
   await evaluate("document.querySelector('[data-action=\"stop-run\"]')?.click()");
   await waitFor(() => evaluate("document.querySelector('#runtime-label').textContent === 'Stopped'"), Boolean, 5000);
-  console.log("Chromium qualification: Python infinite loop terminated; testing Python recovery");
 
   await evaluate("window.prompt=()=> 'src/helper.py'; document.querySelector('[data-action=\"new-file\"]')?.click()");
   await waitFor(() => evaluate("document.querySelector('#current-language').textContent"), (language) => language === "Python", 10000);
@@ -417,8 +453,9 @@ try {
   const cachedPackageResources = await evaluate("caches.open('browser-ide-external').then(async(cache)=>(await cache.keys()).map((request)=>request.url))");
   assert.ok(cachedPackageResources.some((url) => url.includes("cdn.jsdelivr.net/pyodide/v0.26.2/full/micropip-0.6.0-py3-none-any.whl")), "optional Pyodide package wheels are cached after use");
   assert.ok(cachedPackageResources.some((url) => url.includes("more_itertools")), "the micropip wheel is cached by the service worker when the package source permits it");
-  const packageManifest = await evaluate(`new Promise((resolve,reject)=>{const projectId=localStorage.getItem('browser-ide-last-project');const request=indexedDB.open('browser-ide-store');request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const tx=db.transaction('settings','readonly');const read=tx.objectStore('settings').get('browser-ide-workspace-state:'+projectId);read.onsuccess=()=>resolve(read.result?.value?.pythonPackages);read.onerror=()=>reject(read.error)}})`);
-  assert.deepEqual(packageManifest, [{ name: "more-itertools==10.5.0", source: "micropip" }], "Python package requirements persist in the active workspace");
+  const packageWorkspace = await evaluate(`new Promise((resolve,reject)=>{const projectId=localStorage.getItem('browser-ide-last-project');const request=indexedDB.open('browser-ide-store');request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const tx=db.transaction('settings','readonly');const read=tx.objectStore('settings').get('browser-ide-workspace-state:'+projectId);read.onsuccess=()=>resolve({projectId,packages:read.result?.value?.pythonPackages});read.onerror=()=>reject(read.error)}})`);
+  const pythonPackageWorkspaceId = packageWorkspace.projectId;
+  assert.deepEqual(packageWorkspace.packages, [{ name: "more-itertools==10.5.0", source: "micropip" }], "Python package requirements persist in the active workspace");
 
   await evaluate("document.querySelector('[data-panel=\"explorer\"]')?.click(); document.querySelector('#file-tree .tree-row[data-path=\"src/main.py\"]')?.click()");
   await waitFor(() => evaluate("document.querySelector('#current-language').textContent === 'Python'"), Boolean, 10000);
@@ -435,6 +472,13 @@ try {
   await evaluate(`document.querySelector('[data-right-tab="runtime"]')?.click(); const endpoint=document.querySelector('#runtime-endpoint'); endpoint.value='http://127.0.0.1:${server.address().port}/executor'; endpoint.dispatchEvent(new Event('input',{bubbles:true})); const catalog=document.querySelector('#runtime-catalog-endpoint'); catalog.value='http://127.0.0.1:${server.address().port}/runtimes'; catalog.dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('[data-action="save-runtime"]')?.click(); document.querySelector('[data-action="discover-runtimes"]')?.click()`);
   await waitFor(() => evaluate("document.querySelector('#runtime-discovery-status').textContent"), (status) => status.includes("Connected to"), 5000);
   assert.deepEqual(runtimeDiscoveryRequests, [{ method: "GET", url: "/runtimes" }], "runtime discovery uses an explicit GET request without project files");
+  await evaluate("document.querySelector('#pwa-storage-refresh').click()");
+  await waitFor(() => evaluate("document.querySelector('#pwa-storage-status').textContent"), (status) => status.includes("app shell") && status.includes("origin storage"), 5000);
+  await evaluate("window.axe ? Promise.resolve() : new Promise((resolve,reject)=>{const script=document.createElement('script');script.src='/axe-core.js';script.onload=resolve;script.onerror=()=>reject(new Error('Could not reload axe-core for the runtime accessibility audit'));document.head.append(script)})");
+  const runtimeAccessibility = await evaluate(`axe.run(document,{runOnly:{type:"tag",values:${JSON.stringify(axeTags)}}}).then(({violations})=>violations.map(({id,impact,help,nodes})=>({id,impact,help,targets:nodes.map(({target,failureSummary,any})=>({target,failureSummary,checks:any?.map(({data})=>data)}))})))`);
+  const seriousRuntimeViolations = runtimeAccessibility.filter((violation) => ["critical", "serious"].includes(violation.impact));
+  assert.deepEqual(seriousRuntimeViolations, [], `runtime and offline controls have no critical or serious WCAG violations: ${JSON.stringify(seriousRuntimeViolations)}`);
+  assert.match(await evaluate("document.querySelector('#pwa-install-status').textContent"), /browser|installed/i, "install controls report actual browser availability or guidance");
   await evaluate("const language=document.querySelector('#runtime-language'); language.value='c'; language.dispatchEvent(new Event('change',{bubbles:true})); document.querySelector('#runtime-version').value='1.2.3'; document.querySelector('[data-action=\"save-runtime\"]')?.click()");
   assert.equal(await evaluate("[...document.querySelector('#runtime-version-options').options].some((option)=>option.value==='1.2.3')"), true, "provider versions populate the selected language suggestions");
   await evaluate("window.prompt=()=> 'examples/main.c'; document.querySelector('[data-action=\"new-file\"]')?.click()");
@@ -624,10 +668,38 @@ console.log(total);
   await waitFor(() => evaluate("document.querySelector('#debug-location').textContent"), (text) => text === "Debugging stopped.", 5000);
   assert.equal(await evaluate(`document.querySelector('[data-action="debug-stop"]').disabled`), true, "terminating debug execution cleans up its worker and controls");
 
+  await createWorkspaceFile("src/debug-modern.ts", [
+    "export interface Person { name: string }",
+    "export const person: Person = { name: 'Ada' };",
+    "export function greet(value: Person | null) {",
+    "  const who = value?.name ?? 'guest';",
+    "  return `Hello ${who}`;",
+    "}",
+    "const message = greet(person);",
+    "console.log(message);"
+  ].join("\n"));
+  const tsBreakpoint = await evaluate("(() => {const gutter=document.querySelector('.cm-breakpoint-gutter');const line=document.querySelectorAll('#editor .cm-content .cm-line')[3];const g=gutter?.getBoundingClientRect();const r=line?.getBoundingClientRect();return g&&r?{x:g.left+1,y:r.top+r.height/2}:null})()");
+  assert.ok(Number.isFinite(tsBreakpoint?.x), "TypeScript debugger source renders a breakpoint gutter");
+  await command("Input.dispatchMouseEvent", { type: "mousePressed", x: tsBreakpoint.x, y: tsBreakpoint.y, button: "left", clickCount: 1 });
+  await command("Input.dispatchMouseEvent", { type: "mouseReleased", x: tsBreakpoint.x, y: tsBreakpoint.y, button: "left", clickCount: 1 });
+  assert.equal(await evaluate("document.querySelectorAll('.cm-breakpoint-dot').length"), 1, "TypeScript source breakpoint is set on original line 4");
+  await evaluate("document.querySelector('[data-action=\"debug-start\"]').click()");
+  await waitFor(() => evaluate("document.querySelector('#debug-location').textContent"), (text) => text.includes("Paused at src/debug-modern.ts:"), 10000);
+  await evaluate("document.querySelector('[data-action=\"debug-resume\"]').click()");
+  await waitFor(() => evaluate("document.querySelector('#debug-location').textContent"), (text) => text.includes("Paused at src/debug-modern.ts:4:") && text.includes("breakpoint"), 10000);
+  assert.match(await evaluate("document.querySelector('#debug-call-stack').innerText"), /greet/, "TypeScript source map retains the real function call frame");
+  assert.equal(await evaluate("[...document.querySelectorAll('#debug-variables dt')].find((item)=>item.textContent==='value')?.nextElementSibling?.textContent"), '{"name":"Ada"}', "modern TypeScript debugger inspects function locals");
+  await evaluate("document.querySelector('[data-action=\"debug-step-over\"]').click()");
+  await waitFor(() => evaluate("document.querySelector('#debug-location').textContent"), (text) => text.includes("Paused at src/debug-modern.ts:5:"), 10000);
+  assert.equal(await evaluate("[...document.querySelectorAll('#debug-variables dt')].find((item)=>item.textContent==='who')?.nextElementSibling?.textContent"), "Ada", "step-over reports the TypeScript local after execution");
+  await evaluate("document.querySelector('[data-action=\"debug-resume\"]').click()");
+  await waitFor(() => evaluate("document.querySelector('#debug-location').textContent"), (text) => text.includes("Execution completed"), 10000);
+  assert.match(await evaluate("document.querySelector('#console-output').textContent"), /Hello Ada/, "modern TypeScript debugger executes compiler output in the isolated interpreter");
+
   await createTemplateProject("React Qualification", "react");
   await evaluate("window.__previewMessages=[]; window.__previewLoads=0; addEventListener('message',event=>window.__previewMessages.push(event.data)); document.querySelector('#preview-frame').addEventListener('load',()=>window.__previewLoads++)");
   await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"index.html\"]')?.click(); document.querySelector('[data-action=\"run\"]')?.click()");
-  try { await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("React Qualification"), 15000); }
+  try { await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("index.html"), 15000); }
   catch {
     const snapshot = await evaluate("({status:document.querySelector('#status-message').textContent,runtime:document.querySelector('#runtime-label').textContent,address:document.querySelector('#preview-address').textContent,output:document.querySelector('#console-output').innerText,loads:window.__previewLoads,messages:window.__previewMessages,srcdoc:document.querySelector('#preview-frame').srcdoc.slice(0,700)})");
     let frameState = null;
@@ -663,47 +735,99 @@ console.log(total);
   const reactInteraction = await waitFor(() => evaluate("document.querySelector('#console-output').innerText"), (output) => output.includes("Clicks: 1"), 5000);
   assert.match(reactInteraction, /Clicks: 1/, "the multi-file React JSX app responds to a real preview-frame click");
 
+  await command("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await command("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  await delay(80);
   await createTemplateProject("Vue Qualification", "vue");
   await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"index.html\"]')?.click(); document.querySelector('[data-action=\"run\"]')?.click()");
-  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("Vue Qualification"), 15000);
+  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("index.html"), 15000);
   await waitFor(() => evaluate("document.querySelector('#console-output').innerText"), (output) => output.includes("Vue is running") && output.includes("Clicks: 0"), 15000);
   await clickPreviewAtAppButton();
   const vueInteraction = await waitFor(() => evaluate("document.querySelector('#console-output').innerText"), (output) => output.includes("Clicks: 1"), 5000);
   assert.match(vueInteraction, /Clicks: 1/, "the compiled Vue component responds to a real preview-frame click");
 
+  await tapElement('[data-panel="search"]');
+  assert.equal(await evaluate("!document.querySelector('#search-view').hidden && document.querySelector('.sidebar').classList.contains('mobile-open')"), true, "touch opens workspace search in the mobile sidebar");
+  await tapElement('[data-panel="explorer"]');
+  await tapElement('#file-tree .tree-row[data-path="src/App.vue"]');
+  assert.equal(await evaluate("document.querySelector('#breadcrumbs').textContent.includes('src/App.vue')"), true, "touch navigation opens a Vue component from the mobile explorer");
   assert.equal(await evaluate("document.querySelector('.right-panel').classList.contains('mobile-open')"), true, "running a project opens the preview panel on a narrow viewport");
-  await evaluate("document.querySelector('[data-action=\"toggle-preview-panel\"]')?.click()");
+  await tapElement('[data-action="toggle-preview-panel"]');
   assert.equal(await evaluate("document.querySelector('.right-panel').classList.contains('mobile-open')"), false, "the mobile preview panel can be dismissed from primary navigation");
+  await tapElement('[data-action="toggle-preview-panel"]');
+  assert.equal(await evaluate("document.querySelector('.right-panel').classList.contains('mobile-open')"), true, "the mobile preview panel can be reopened through touch navigation");
+  await command("Emulation.setTouchEmulationEnabled", { enabled: false });
 
+  const persistenceBeforeUpdate = await readPersistentReleaseState();
   const cachesBeforeUpdate = await evaluate("caches.keys()");
   assert.ok(cachesBeforeUpdate.some((name) => name === "browser-ide-v1.3.0-app"), `release app cache must be active before update test: ${JSON.stringify(cachesBeforeUpdate)}`);
   serveUpdatedWorker = true;
   await evaluate("navigator.serviceWorker.getRegistration().then((registration)=>registration.update())");
   await waitFor(() => evaluate("(async()=>{const names=await caches.keys();return names.includes('browser-ide-e2e-update-app')&&!names.includes('browser-ide-v1.3.0-app')})()"), Boolean, 12000);
+  assert.equal(await evaluate("document.querySelector('#pwa-update-reload').hidden"), false, "a ready update is announced with an accessible reload control");
   assert.equal(await evaluate("Boolean(document.querySelector('#editor .cm-editor'))"), true, "service worker update preserves the running workspace UI");
   assert.equal(await evaluate("caches.open('browser-ide-runtime').then(async(cache)=>(await cache.keys()).some((request)=>new URL(request.url).pathname.endsWith('/pyodide/pyodide.asm.wasm')) )"), true, "cached Python runtime resources survive service worker activation");
+  const persistenceAfterUpdate = await readPersistentReleaseState();
+  assert.equal(persistenceAfterUpdate.activeProject, persistenceBeforeUpdate.activeProject, "worker update retains the active project");
+  assert.deepEqual(persistenceAfterUpdate.projectIds, persistenceBeforeUpdate.projectIds, "worker update preserves the project list");
+  for (const [projectId, filePath, content] of persistenceBeforeUpdate.packageFiles) {
+    assert.ok(persistenceAfterUpdate.packageFiles.some(([id, path, value]) => id === projectId && path === filePath && value === content), `worker update preserves ${filePath} in ${projectId}`);
+  }
+  assert.deepEqual(persistenceAfterUpdate.pythonRequirements, persistenceBeforeUpdate.pythonRequirements, "worker update preserves saved Python package requirements");
+  assert.equal(persistenceAfterUpdate.editor, persistenceBeforeUpdate.editor, "worker update preserves editor settings");
+  assert.equal(persistenceAfterUpdate.shortcuts, persistenceBeforeUpdate.shortcuts, "worker update preserves keyboard shortcuts");
 
   await waitFor(() => evaluate("navigator.serviceWorker?.controller !== null"), Boolean, 10000);
   const offlinePreflight = await evaluate("(async()=>{const registration=await navigator.serviceWorker.getRegistration();const cacheNames=await caches.keys();const appCache=await caches.open(cacheNames.find((name)=>name.endsWith('-app')));return {controller:navigator.serviceWorker.controller?.scriptURL,scope:registration?.scope,active:registration?.active?.state,cacheNames,appKeys:(await appCache.keys()).map((request)=>new URL(request.url).pathname)}})()");
   assert.ok(offlinePreflight.controller, `page must be controlled before offline reload: ${JSON.stringify(offlinePreflight)}`);
   assert.ok(offlinePreflight.appKeys.some((key) => key.endsWith("/index.html")), `offline app shell must be precached: ${JSON.stringify(offlinePreflight)}`);
   const offlineErrorStart = browserErrors.length;
+  await evaluate(`localStorage.setItem('browser-ide-last-project', ${JSON.stringify(pythonPackageWorkspaceId)})`);
   networkUnavailable = true;
-  for (const socket of serverSockets) socket.destroy();
+  for (const connection of serverSockets) connection.destroy();
+  const offlineLoad = waitForProtocolEvent("Page.loadEventFired", 20000);
   await command("Page.reload");
+  await offlineLoad;
   await waitFor(() => evaluate("Boolean(document.querySelector('#project-name')) && document.querySelector('#status-message')?.textContent === 'Ready'"), Boolean, 12000)
     .catch(async () => { throw new Error(`Offline startup failed: ${JSON.stringify({ preflight: offlinePreflight, page: await evaluate("({status:document.querySelector('#status-message')?.textContent,editor:Boolean(document.querySelector('#editor .cm-editor')),controller:Boolean(navigator.serviceWorker?.controller),project:document.querySelector('#project-name')?.textContent,body:document.body.innerText.slice(0,600)})") })} ${browserErrors.join("; ")}`); });
   assert.equal(await evaluate("Boolean(document.querySelector('#file-tree') && document.querySelector('#status-message').textContent === 'Ready')"), true, "offline reload restores the workspace shell and project navigation even when no file is open");
-  await createTemplateProject("Offline Python Qualification", "python");
-  await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"main.py\"]')?.click(); document.querySelector('[data-action=\"run\"]')?.click()");
-  const offlinePython = await waitFor(() => evaluate("document.querySelector('#console-output').textContent"), (output) => output.includes("Offline Python Qualification is running"), 30000)
-    .catch(async () => { throw new Error(`Offline Python runtime failed after resources were cached: ${await evaluate("document.querySelector('#runtime-label').textContent + ' | ' + document.querySelector('#console-output').textContent")}`); });
-  assert.match(offlinePython, /exited with code 0/, "Python runs offline from the migrated cached runtime");
+  await waitFor(() => evaluate("document.querySelector('#project-name').textContent === 'Browser Qualification'"), Boolean, 10000)
+    .catch(async () => { throw new Error(`Expected the restored Python package workspace, got ${JSON.stringify(await evaluate("({name:document.querySelector('#project-name')?.textContent,id:localStorage.getItem('browser-ide-last-project'),status:document.querySelector('#status-message')?.textContent,body:document.body.innerText.slice(0,500)})"))}; browser errors: ${browserErrors.join("; ")}`); });
+
+  await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"src/debug-modern.ts\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#current-language').textContent === 'Javascript'"), Boolean, 5000);
+  await waitFor(() => evaluate("Boolean(document.querySelector('#editor .cm-editor'))"), Boolean, 5000);
+  await evaluate("window.prompt=()=> 'src/offline-diagnostics.ts'; document.querySelector('[data-action=\"new-file\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#breadcrumbs').textContent.includes('src/offline-diagnostics.ts')"), Boolean, 5000);
+  await replaceEditor('const answer: number = "wrong";\nconsole.log(answer);');
+  const offlineTypeError = await waitFor(() => evaluate("document.querySelector('#editor-problems').textContent"), (text) => text.includes("not assignable to type 'number'"), 10000);
+  assert.match(offlineTypeError, /offline-diagnostics\.ts/, "cached TypeScript declarations and diagnostics run without network access");
+  await replaceEditor("const answer: number = 42;\nconsole.log(answer);");
+  await waitFor(() => evaluate("!document.querySelector('#editor-problems').textContent.includes('not assignable to type')"), Boolean, 10000);
+  await evaluate("document.querySelector('[data-action=\"run\"]')?.click()");
+  const offlineTypeScript = await waitFor(() => evaluate("document.querySelector('#console-output').textContent"), (output) => output.includes("42") && output.includes("exited with code 0"), 15000)
+    .catch(async () => { throw new Error(`Offline TypeScript execution failed: ${await evaluate("document.querySelector('#runtime-label').textContent + ' | ' + document.querySelector('#console-output').textContent")}`); });
+  assert.match(offlineTypeScript, /42/, "TypeScript compiles and executes offline after its worker is cached");
+
+  await evaluate("window.prompt=()=> 'src/offline-diagnostics.py'; document.querySelector('[data-action=\"new-file\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#breadcrumbs').textContent.includes('src/offline-diagnostics.py')"), Boolean, 5000);
+  await replaceEditor("def greet(:\n    pass");
+  const offlinePythonSyntaxError = await waitFor(() => evaluate("document.querySelector('#editor-problems').textContent"), (text) => text.includes("incomplete Python syntax"), 10000);
+  assert.match(offlinePythonSyntaxError, /offline-diagnostics\.py/, "cached Python grammar reports source syntax errors offline");
+
+  await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"src/main.py\"]')?.click(); document.querySelector('[data-action=\"run\"]')?.click()");
+  const offlinePython = await waitFor(() => evaluate("document.querySelector('#console-output').textContent"), (output) => output.includes("(1, 2)") && output.includes("(2, 3)"), 30000)
+    .catch(async () => { throw new Error(`Offline Python package execution failed: ${await evaluate("document.querySelector('#runtime-label').textContent + ' | ' + document.querySelector('#console-output').textContent")}`); });
+  assert.match(offlinePython, /exited with code 0/, "Python runs with the previously installed and cached micropip package while offline");
+  await evaluate("document.querySelector('[data-right-tab=runtime]').click(); window.confirm=()=>true; document.querySelector('#pwa-cache-clear').click()");
+  await waitFor(() => evaluate("document.querySelector('#pwa-storage-status').textContent"), (status) => status.includes("projects, and settings were preserved"), 5000);
+  assert.ok(await evaluate("caches.keys().then((names)=>names.some((name)=>name.endsWith('-app')) && !names.includes('browser-ide-runtime') && !names.includes('browser-ide-external'))"), "optional runtime/package cache cleanup preserves the application shell");
+  assert.equal(await evaluate(`new Promise((resolve,reject)=>{const request=indexedDB.open('browser-ide-store');request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const tx=db.transaction('projects','readonly');const project=tx.objectStore('projects').get('${pythonPackageWorkspaceId}');project.onsuccess=()=>resolve(Boolean(project.result));project.onerror=()=>reject(project.error)}})`), true, "optional cache cleanup preserves user projects in IndexedDB");
   const appErrors = browserErrors.slice(0, offlineErrorStart);
   const offlineTransportErrors = browserErrors.slice(offlineErrorStart);
   assert.deepEqual(appErrors, [], `browser emitted application errors before offline simulation: ${appErrors.join("; ")}`);
   assert.ok(offlineTransportErrors.every((error) => error.includes("net::ERR_FAILED")), `unexpected errors while simulating an origin outage: ${offlineTransportErrors.join("; ")}`);
-  console.log(JSON.stringify({ result: "PASS", browser: "Chromium", basePath: "/Browser-IDE/", viewports: viewportResults, checks: ["startup", "lazy-runtime-initial-transfer", "settings-persistence-after-reload", "settings-schema-import-and-json-export", "custom-shortcut-conflict-persistence-and-reset", "pointer-keyboard-and-fullscreen-panel-controls-with-cross-tab-layout-persistence", "multi-session-virtual-terminal-history-search-and-cross-tab-persistence", "responsive-overflow", "accessible-buttons", "dialog-focus-and-escape", "multi-page-preview-query-hash-history-refresh-local-assets-and-responsive-viewports", "folder-picker-cancel-denial-import-binary-and-sync-adapter", "new-project-javascript-run-and-stdin", "runtime-error-and-problems-panel", "JavaScript-infinite-loop-stop", "Python-worker-infinite-loop-stop-and-recovery", "Python-multi-file-import", "Python-micropip-package-install-persistence-cancellation-and-worker-restoration", "remote-runtime-discovery-version-selection-local-fixture", "remote-source-consent-and-local-controlled-executor", "workspace-search", "local-Git-init-stage-commit", "JavaScript-debugger-breakpoint-pause-resume-step-over-into-out-variables-exception-and-stop", "two-live-tab-save-conflict-and-copy", "crash-recovery-after-closing-a-tab", "service-worker-update-and-runtime-cache-migration", "service-worker-offline-reload", "Python-execution-from-cached-runtime-offline"], browserErrors: appErrors, expectedOfflineTransportErrors: offlineTransportErrors, limitation: "The native operating-system picker dialog is not opened by this adapter integration test." }, null, 2));
+  console.log(JSON.stringify({ result: "PASS", browser: "Chromium", basePath: "/Browser-IDE/", viewports: viewportResults, checks: ["startup", "lazy-runtime-initial-transfer", "settings-persistence-after-reload", "settings-schema-import-and-json-export", "custom-shortcut-conflict-persistence-and-reset", "pointer-keyboard-and-fullscreen-panel-controls-with-cross-tab-layout-persistence", "multi-session-virtual-terminal-history-search-and-cross-tab-persistence", "responsive-overflow", "mobile-touch-search-explorer-and-preview-navigation", "accessible-buttons", "dialog-focus-and-escape", "startup-settings-runtime-axe-audits", "multi-page-preview-query-hash-history-refresh-local-assets-and-responsive-viewports", "folder-picker-cancel-denial-import-binary-and-sync-adapter", "new-project-javascript-run-and-stdin", "JavaScript-live-stdin-and-session-output", "runtime-error-and-problems-panel", "JavaScript-infinite-loop-stop", "Python-worker-infinite-loop-stop-and-recovery", "Python-multi-file-import", "Python-micropip-package-install-persistence-cancellation-and-worker-restoration", "remote-runtime-discovery-version-selection-local-fixture", "remote-source-consent-and-local-controlled-executor", "workspace-search", "local-Git-init-stage-commit", "JavaScript-and-TypeScript-debugger-breakpoint-pause-resume-step-over-into-out-variables-exception-and-stop", "two-live-tab-save-conflict-and-copy", "crash-recovery-after-closing-a-tab", "service-worker-update-and-runtime-cache-migration", "service-worker-offline-reload", "offline-TypeScript-diagnostics-and-execution", "offline-Python-syntax-diagnostics", "offline-Python-installed-package-execution"], browserErrors: appErrors, expectedOfflineTransportErrors: offlineTransportErrors, limitation: "The native operating-system picker dialog is not opened by this adapter integration test." }, null, 2));
 } finally {
   socket?.close();
   browserControl?.socket.close();
@@ -721,7 +845,10 @@ console.log(total);
 
 async function command(method, params = {}) {
   const id = ++nextId;
-  const result = new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+  const result = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`${method} did not respond within 30 seconds`)); }, 30000);
+    pending.set(id, { resolve: (value) => { clearTimeout(timer); resolve(value); }, reject: (error) => { clearTimeout(timer); reject(error); } });
+  });
   socket.send(JSON.stringify({ id, method, params }));
   return result;
 }
@@ -732,6 +859,24 @@ async function evaluate(expression) {
   return result.result.value;
 }
 
+async function readPersistentReleaseState() {
+  return evaluate("(async()=>{const open=indexedDB.open('browser-ide-store');const db=await new Promise((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error)});const projects=await new Promise((resolve,reject)=>{const request=db.transaction('projects','readonly').objectStore('projects').getAll();request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)});const settings=await new Promise((resolve,reject)=>{const request=db.transaction('settings','readonly').objectStore('settings').getAll();request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)});return {activeProject:localStorage.getItem('browser-ide-last-project'),projectIds:projects.map(({id})=>id).sort(),packageFiles:projects.flatMap(({id,entries})=>(entries||[]).filter(({path})=>['package.json','browser-ide.lock.json'].includes(path)).map(({path,content})=>[id,path,content])).sort((a,b)=>a[0].localeCompare(b[0])||a[1].localeCompare(b[1])),pythonRequirements:settings.filter(({key,value})=>key.startsWith('browser-ide-workspace-state:')&&value?.pythonPackages?.length).map(({key,value})=>[key,value.pythonPackages]).sort((a,b)=>a[0].localeCompare(b[0])),editor:localStorage.getItem('browser-ide-editor-settings'),shortcuts:localStorage.getItem('browser-ide-keyboard-shortcuts')}})()");
+}
+
+function waitForProtocolEvent(method, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { socket.removeEventListener("message", listener); reject(new Error(`${method} did not arrive within ${timeoutMs} ms`)); }, timeoutMs);
+    const listener = (event) => {
+      const message = JSON.parse(event.data);
+      if (message.method !== method) return;
+      clearTimeout(timer);
+      socket.removeEventListener("message", listener);
+      resolve(message.params);
+    };
+    socket.addEventListener("message", listener);
+  });
+}
+
 async function replaceEditor(text) {
   await evaluate("document.querySelector('.cm-content')?.focus()");
   await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Control", code: "ControlLeft", windowsVirtualKeyCode: 17, modifiers: 2 });
@@ -739,6 +884,14 @@ async function replaceEditor(text) {
   await command("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 });
   await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Control", code: "ControlLeft", windowsVirtualKeyCode: 17 });
   await command("Input.insertText", { text });
+}
+
+async function tapElement(selector) {
+  const point = await evaluate(`(() => {const element=document.querySelector(${JSON.stringify(selector)});if(!element)throw new Error('Touch target not found: '+${JSON.stringify(selector)});const bounds=element.getBoundingClientRect();return {x:bounds.left+bounds.width/2,y:bounds.top+bounds.height/2,visible:bounds.width>0&&bounds.height>0&&!element.closest('[hidden]')}})()`);
+  assert.equal(point.visible, true, `touch target ${selector} is visible`);
+  await command("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button: "left", clickCount: 1, pointerType: "touch" });
+  await command("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button: "left", clickCount: 1, pointerType: "touch" });
+  await delay(50);
 }
 
 async function createWorkspaceFile(path, contents) {
@@ -751,7 +904,16 @@ async function createWorkspaceFile(path, contents) {
 
 async function evaluatePreview(expression) {
   const targets = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then((response) => response.json());
-  const frame = targets.find((target) => target.type === "iframe" && (target.url === "about:srcdoc" || !target.url));
+  const { frameTree } = await command("Page.getFrameTree");
+  const frames = [];
+  const visit = (node) => {
+    if (node?.frame?.url === "about:srcdoc") frames.push(node.frame);
+    for (const child of node?.childFrames || []) visit(child);
+  };
+  visit(frameTree);
+  const liveFrameId = frames.at(-1)?.id;
+  const candidates = targets.filter((target) => target.type === "iframe" && (target.url === "about:srcdoc" || !target.url));
+  const frame = candidates.find((target) => target.id === liveFrameId) || candidates.at(-1);
   if (!frame?.webSocketDebuggerUrl) throw new Error(`The isolated preview target was not exposed by Chromium: ${JSON.stringify(targets.map(({ type, url }) => ({ type, url })))}`);
   const preview = await connectToCdp(frame.webSocketDebuggerUrl, browserErrors);
   try { return await preview.evaluate(expression); }
@@ -808,7 +970,10 @@ async function connectToCdp(webSocketUrl, errors = []) {
   });
   cdpSocket.addEventListener("message", (event) => {
     const message = JSON.parse(event.data);
-    if (message.method === "Runtime.exceptionThrown") errors.push(message.params.exceptionDetails.text || "Uncaught browser exception");
+    if (message.method === "Runtime.exceptionThrown") {
+      const details = message.params.exceptionDetails;
+      errors.push(details.exception?.description || details.text || "Uncaught browser exception");
+    }
     if (message.method === "Log.entryAdded" && message.params.entry.level === "error") errors.push(message.params.entry.text);
     if (!message.id || !cdpPending.has(message.id)) return;
     const { resolve, reject, method } = cdpPending.get(message.id);
@@ -839,7 +1004,7 @@ async function connectToCdp(webSocketUrl, errors = []) {
 }
 
 async function openExtraPage(debugPort, url) {
-  const { targetId } = await browserControl.command("Target.createTarget", { url });
+  const { targetId } = await browserControl.command("Target.createTarget", { url: "about:blank" });
   const targets = await waitFor(async () => {
     try { return await fetch(`http://127.0.0.1:${debugPort}/json/list`).then((response) => response.json()); }
     catch { return null; }
@@ -848,6 +1013,8 @@ async function openExtraPage(debugPort, url) {
   await page.command("Runtime.enable");
   await page.command("Page.enable");
   await page.command("Log.enable");
+  await page.command("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await page.command("Page.navigate", { url });
   await waitFor(() => page.evaluate("Boolean(document.querySelector('#editor .cm-editor')) && document.querySelector('#status-message')?.textContent === 'Ready'"), Boolean, 25000);
   return { targetId, socket: page.socket, page };
 }

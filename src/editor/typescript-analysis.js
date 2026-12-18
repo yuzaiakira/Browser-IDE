@@ -1,5 +1,4 @@
 const CODE_FILE = /\.(?:[cm]?[jt]sx?)$/i;
-const TYPE_FILE = /\.tsx?$/i;
 
 function workspaceFileName(path) {
   return `/workspace/${String(path).replaceAll("\\", "/").replace(/^\/+/, "")}`;
@@ -23,7 +22,8 @@ export function createTypeScriptWorkspaceAnalyzer(ts, libraries = new Map()) {
     moduleResolution: ts.ModuleResolutionKind.Bundler,
     jsx: ts.JsxEmit.ReactJSX,
     allowJs: true,
-    checkJs: false,
+    checkJs: true,
+    noUnusedLocals: true,
     noEmit: true,
     strict: false,
     skipLibCheck: true,
@@ -111,7 +111,7 @@ export function createTypeScriptWorkspaceAnalyzer(ts, libraries = new Map()) {
     updateWorkspace(files);
     const results = [];
     for (const fileName of sourceFiles.keys()) {
-      if (!TYPE_FILE.test(fileName)) continue;
+      if (!CODE_FILE.test(fileName)) continue;
       const diagnostics = service.getSyntacticDiagnostics(fileName).concat(service.getSemanticDiagnostics(fileName));
       for (const diagnostic of diagnostics) {
         const message = flattenMessage(ts, diagnostic);
@@ -122,7 +122,7 @@ export function createTypeScriptWorkspaceAnalyzer(ts, libraries = new Map()) {
         const startPosition = diagnostic.file?.getLineAndCharacterOfPosition(start) || { line: 0, character: 0 };
         const end = diagnostic.start == null ? start + 1 : start + (diagnostic.length || 1);
         const endPosition = diagnostic.file?.getLineAndCharacterOfPosition(end) || startPosition;
-        const category = diagnostic.category === ts.DiagnosticCategory.Warning ? "warning" : "error";
+        const category = diagnostic.category === ts.DiagnosticCategory.Warning || diagnostic.code === 6133 ? "warning" : "error";
         results.push({
           path: workspacePath(fileName),
           from: start,
@@ -255,6 +255,9 @@ export function createTypeScriptAnalysisController({
     },
     transpile(code, path, context = null) {
       return request("transpile", { code, path }, context);
+    },
+    transpileForDebugging(code, path, context = null) {
+      return request("debug-transpile", { code, path }, context);
     },
     dispose() {
       disposed = true;

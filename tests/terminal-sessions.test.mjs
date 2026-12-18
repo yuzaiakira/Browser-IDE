@@ -128,6 +128,15 @@ test("terminal controller renders, runs VFS commands, switches sessions, copies,
   assert.equal(project.workspaceState.terminalCwd, "src");
   assert.equal(project.workspaceState.terminalSessions.version, 1);
   assert.deepEqual(statuses.at(-1), ["Terminal output copied.", "success"]);
+  const execution = controller.beginExecution("src/main.js", 7);
+  controller.newSession();
+  const isolatedId = controller.snapshot().activeId;
+  execution.append("output from run 7", "output");
+  execution.finish(0, 12);
+  assert.equal(controller.snapshot().sessions.find((session) => session.id === isolatedId).log.some((item) => item.text.includes("run 7")), false, "execution output stays attached to its original session after switching");
+  controller.selectSession({ target: { closest: () => ({ dataset: { sessionId: firstId } }) } });
+  assert.match(elements.get("#terminal-history").children.map((line) => line.textContent).join("\n"), /output from run 7/);
+  assert.match(elements.get("#terminal-history").children.map((line) => line.textContent).join("\n"), /Process exited with code 0/);
   controller.closeSession();
-  assert.equal(controller.snapshot().sessions.length, 1);
+  assert.equal(controller.snapshot().sessions.length, 2);
 });

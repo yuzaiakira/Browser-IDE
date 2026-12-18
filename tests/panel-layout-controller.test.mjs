@@ -79,3 +79,32 @@ test("panel layout clamps keyboard resizing, persists per workspace, and restore
   controller.dispose();
   assert.equal(windowListeners.size, 0);
 });
+
+test("panel layout exports and imports bounded project preferences and persists visibility", () => {
+  const workspace = makeElement();
+  const mainColumn = makeElement({ width: 700, height: 800, left: 52, right: 752, bottom: 800 });
+  const handles = Object.fromEntries(["sidebar", "right", "console"].map((name) => [name, {
+    dataset: { resize: name }, attributes: {}, listeners: new Map(),
+    addEventListener(event, callback) { this.listeners.set(event, callback); },
+    setAttribute(attribute, value) { this.attributes[attribute] = value; }
+  }]));
+  const sidebar = { classList: new Classes() };
+  const rightPanel = { classList: new Classes() };
+  workspace.handles = Object.values(handles);
+  workspace.children = { ".sidebar": sidebar, ".right-panel": rightPanel };
+  const state = { project: { id: "layout-project", workspaceState: {} } };
+  let saves = 0;
+  const controller = createPanelLayoutController({
+    workspace, mainColumn, state,
+    windowObject: { addEventListener() {}, removeEventListener() {}, getComputedStyle: () => ({ getPropertyValue: () => "" }) },
+    scheduleWorkspaceStateSave: () => { saves += 1; }
+  });
+  const applied = controller.importPreferences({ sidebar: 310, right: 390, console: 250, sidebarCollapsed: true, rightCollapsed: true });
+  assert.deepEqual(applied, { sidebar: 310, right: 390, console: 250, sidebarCollapsed: true, rightCollapsed: true });
+  assert.deepEqual(state.project.workspaceState.panelSizes, { sidebar: 310, right: 390, console: 250 });
+  assert.deepEqual(state.project.workspaceState.panelVisibility, { sidebarCollapsed: true, rightCollapsed: true });
+  assert.equal(sidebar.classList.contains("is-hidden"), true);
+  assert.equal(rightPanel.classList.contains("is-hidden"), true);
+  assert.equal(saves, 1);
+  assert.throws(() => controller.importPreferences({ sidebar: "large", right: 390, console: 250 }), /must be an integer/);
+});

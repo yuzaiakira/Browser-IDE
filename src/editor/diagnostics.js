@@ -3,7 +3,20 @@ import postcss from "postcss";
 import { extension } from "../shared/paths.js";
 
 const SCRIPT_EXTENSIONS = new Set(["js", "mjs", "cjs", "jsx", "ts", "tsx"]);
-const SUPPORTED_EXTENSIONS = new Set([...SCRIPT_EXTENSIONS, "json", "css"]);
+const TREE_PARSERS = {
+  html: { name: "HTML", load: () => import("@lezer/html") },
+  htm: { name: "HTML", load: () => import("@lezer/html") },
+  py: { name: "Python", load: () => import("@lezer/python") },
+  java: { name: "Java", load: () => import("@lezer/java") },
+  c: { name: "C/C++", load: () => import("@lezer/cpp") },
+  h: { name: "C/C++", load: () => import("@lezer/cpp") },
+  cc: { name: "C/C++", load: () => import("@lezer/cpp") },
+  cpp: { name: "C/C++", load: () => import("@lezer/cpp") },
+  hpp: { name: "C/C++", load: () => import("@lezer/cpp") },
+  go: { name: "Go", load: () => import("@lezer/go") },
+  rs: { name: "Rust", load: () => import("@lezer/rust") }
+};
+const SUPPORTED_EXTENSIONS = new Set([...SCRIPT_EXTENSIONS, "json", "css", ...Object.keys(TREE_PARSERS)]);
 
 export function supportsDiagnostics(path) {
   return SUPPORTED_EXTENSIONS.has(extension(path));
@@ -13,6 +26,33 @@ export async function diagnoseSource(path, source) {
   const text = String(source ?? "");
   const type = extension(path);
   if (!supportsDiagnostics(path)) return [];
+  if (TREE_PARSERS[type]) {
+    const definition = TREE_PARSERS[type];
+    const { parser } = await definition.load();
+    const cursor = parser.parse(text).cursor();
+    const diagnostics = [];
+    const seen = new Set();
+    do {
+      if (!cursor.type.isError) continue;
+      const from = Math.max(0, Math.min(text.length, cursor.from));
+      const signature = `${from}:${cursor.to}`;
+      if (seen.has(signature)) continue;
+      seen.add(signature);
+      const position = positionAt(text, from);
+      diagnostics.push({
+        from,
+        to: Math.min(text.length, Math.max(from + 1, cursor.to)),
+        severity: "error",
+        source: "syntax",
+        path,
+        line: position.line,
+        column: position.column,
+        message: `Unexpected or incomplete ${definition.name} syntax`
+      });
+      if (diagnostics.length >= 100) break;
+    } while (cursor.next());
+    return diagnostics;
+  }
   try {
     if (SCRIPT_EXTENSIONS.has(type)) {
       parseJavaScript(text, {
@@ -39,6 +79,12 @@ export async function diagnoseSource(path, source) {
       message: String(error.message || error).replace(/\s*\(\d+:\d+\)$/, "")
     }];
   }
+}
+
+function positionAt(source, offset) {
+  const before = source.slice(0, offset);
+  const lastNewline = before.lastIndexOf("\n");
+  return { line: before.split("\n").length, column: offset - lastNewline };
 }
 
 function sourcePosition(source, error) {

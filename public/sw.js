@@ -60,28 +60,41 @@ self.addEventListener("message", (event) => {
 });
 
 async function networkFirst(request, cacheName) {
-  const cache = await caches.open(cacheName);
+  let cache;
+  try { cache = await caches.open(cacheName); }
+  catch { cache = null; }
+  let response;
   try {
-    const response = await fetch(request);
-    if (response.ok || response.type === "opaque") await cache.put(request, response.clone());
-    return response;
+    response = await fetch(request);
   } catch {
+    if (!cache) return Response.error();
     const cached = await cache.match(request, { ignoreSearch: true });
     return cached || (cacheName === APP_CACHE ? await cache.match("./index.html") : Response.error());
   }
+  if (cache && (response.ok || response.type === "opaque")) {
+    try { await cache.put(request, response.clone()); }
+    catch { /* A quota or cache write failure must not discard a valid online response. */ }
+  }
+  return response;
 }
 
 async function cacheFirst(request, cacheName) {
-  const cache = await caches.open(cacheName);
-  const cached = await cache.match(request, { ignoreSearch: true });
+  let cache;
+  try { cache = await caches.open(cacheName); }
+  catch { cache = null; }
+  const cached = cache ? await cache.match(request, { ignoreSearch: true }) : null;
   if (cached) return cached;
+  let response;
   try {
-    const response = await fetch(request);
-    if (response.ok || response.type === "opaque") await cache.put(request, response.clone());
-    return response;
+    response = await fetch(request);
   } catch {
     return Response.error();
   }
+  if (cache && (response.ok || response.type === "opaque")) {
+    try { await cache.put(request, response.clone()); }
+    catch { /* Keep network access usable when optional caching runs out of space. */ }
+  }
+  return response;
 }
 
 self.addEventListener("fetch", (event) => {

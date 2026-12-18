@@ -10,6 +10,8 @@ import { readWorkspacePackage } from "../workspace/browser-dependencies.js";
 export function createRuntimeOrchestrator({
   state, runtimeRuns, $, findEntry, workspaceEntries, syncEditorToFile, previewBuildEntry, buildPreview,
   isFile, appendConsole, clearConsole, setRuntimeLabel, setStatus, showOutputTab, updateRunControls,
+  beginExecution = () => null,
+  persistPackageLock = () => {},
   runJavaScriptInSandbox = defaultJavaScriptRunner,
   runPythonInWorker = (request) => pythonRuntime.run(request),
   windowObject = window, performanceObject = performance
@@ -20,24 +22,33 @@ export function createRuntimeOrchestrator({
 
   function startRun(entry) {
     const run = runtimeRuns.start(entry);
+    run.executionSession = beginExecution(entry.path, run.id);
     updateRunControls(true);
     return run;
+  }
+
+  function appendRunOutput(run, message, type = "output") {
+    appendConsole(message, type);
+    run.executionSession?.append(message, type === "warning" ? "info" : type);
   }
 
   function stopActiveRun() {
     const run = runtimeRuns.active;
     if (!run) return;
     showOutputTab();
+    const elapsed = Math.max(1, Math.round(performanceObject.now() - run.startedAt));
     runtimeRuns.cancel(run);
     updateRunControls(false);
     setRuntimeLabel("Stopped");
     setStatus("Run stopped");
-    appendConsole("Process stopped by user.", "info");
+    appendRunOutput(run, "Process stopped by user.", "info");
+    run.executionSession?.finish(130, elapsed);
   }
 
   function finishRun(run, code = 0) {
     if (!isRunActive(run)) return;
     const elapsed = Math.max(1, Math.round(performanceObject.now() - run.startedAt));
+    run.executionSession?.finish(code, elapsed);
     appendConsole(`Process exited with code ${code} · ${elapsed} ms.`, code === 0 ? "success" : "error");
     runtimeRuns.finish(run);
     updateRunControls(false);
@@ -64,7 +75,7 @@ export function createRuntimeOrchestrator({
       let exitCode = 0;
       if (language === "html" || language === "css") {
         exitCode = await buildPreview(entry, run.controller.signal);
-        if (exitCode === 0) appendConsole("Preview updated.", "success");
+        if (exitCode === 0) appendRunOutput(run, "Preview updated.", "success");
       } else if (language === "javascript") {
         const sourceExtension = extension(entry.path);
         const entryPath = previewBuildEntry(entry);
@@ -75,12 +86,13 @@ export function createRuntimeOrchestrator({
         } else if (entryPath) {
           const { BrowserBundler } = await import("../build/browser-bundler.js");
           browserBundler ||= new BrowserBundler();
-          const output = await browserBundler.bundle({ entryPath, files: workspaceEntries(), signal: run.controller.signal, onProgress: (message) => appendConsole(message, "info") });
+          const output = await browserBundler.bundle({ entryPath, files: workspaceEntries(), signal: run.controller.signal, onProgress: (message) => appendRunOutput(run, message, "info") });
+          if (isRunActive(run) && output.lockfile) persistPackageLock(output.lockfile);
       exitCode = await runJavaScript(output.javascript, run);
         } else {
           const executable = ["ts", "tsx"].includes(sourceExtension) ? await transpileTypeScript(entry.content, entry.path, {
             isActive: () => isRunActive(run),
-            onLoading: () => appendConsole("Loading TypeScript compiler…", "info")
+            onLoading: () => appendRunOutput(run, "Loading TypeScript compiler…", "info")
           }) : entry.content;
           if (!isRunActive(run)) return;
           exitCode = await runJavaScript(executable, run);
@@ -90,7 +102,7 @@ export function createRuntimeOrchestrator({
       if (isRunActive(run)) finishRun(run, exitCode);
     } catch (error) {
       if (run.canceled || error?.name === "AbortError") return;
-      appendConsole(error.message || error, "error");
+      appendRunOutput(run, error.message || error, "error");
       if (isRunActive(run)) finishRun(run, 1);
     }
   }
@@ -105,7 +117,7 @@ export function createRuntimeOrchestrator({
       run,
       runId: run.id,
       isActive: () => isRunActive(run),
-      onOutput: appendConsole
+      onOutput: (message, type) => appendRunOutput(run, message, type)
     });
   }
 
@@ -118,8 +130,8 @@ export function createRuntimeOrchestrator({
       stdin: getStdin(),
       run,
       isActive: () => isRunActive(run),
-      onOutput: appendConsole,
-      onLoading: (message) => { setRuntimeLabel(message); appendConsole(message, "info"); }
+      onOutput: (message, type) => appendRunOutput(run, message, type),
+      onLoading: (message) => { setRuntimeLabel(message); appendRunOutput(run, message, "info"); }
     });
   }
 
@@ -142,19 +154,35 @@ export function createRuntimeOrchestrator({
       updateRunControls(false);
       setRuntimeLabel("Canceled");
       setStatus("Remote run canceled");
-      appendConsole("Remote run canceled. No source was sent.", "info");
+      appendRunOutput(run, "Remote run canceled. No source was sent.", "info");
+      run.executionSession?.finish(130, Math.max(1, Math.round(performanceObject.now() - run.startedAt)));
       return 0;
     }
-    appendConsole(`Sending ${files.length} source file(s) to ${describeRemoteEndpoint(state.settings.runtimeEndpoint)}…`, "info");
+    appendRunOutput(run, `Sending ${files.length} source file(s) to ${describeRemoteEndpoint(state.settings.runtimeEndpoint)}…`, "info");
     const result = await executeRemote(entry, target, {
       endpoint: state.settings.runtimeEndpoint,
       stdin: getStdin(),
       signal: run.controller.signal,
       files
     });
-    result.output.forEach(({ text, type }) => appendConsole(text, type));
+    result.output.forEach(({ text, type }) => appendRunOutput(run, text, type));
     return result.exitCode;
   }
 
-  return { runActiveFile, stopActiveRun, isRunActive, runtimeTargetFor };
+  function sendInput(value = $("#stdin-input").value) {
+    const run = runtimeRuns.active;
+    if (!run) { setStatus("Start a supported runtime before sending input.", "error"); return false; }
+    if (typeof run.sendInput !== "function") {
+      setStatus("This runtime accepts input only before it starts. JavaScript supports input while running.", "error");
+      return false;
+    }
+    const text = String(value).slice(0, 4096);
+    if (!run.sendInput(text)) return false;
+    $("#stdin-input").value = "";
+    appendRunOutput(run, `stdin> ${text}`, "info");
+    setStatus("Input sent to the running program.", "success");
+    return true;
+  }
+
+  return { runActiveFile, stopActiveRun, isRunActive, runtimeTargetFor, sendInput };
 }

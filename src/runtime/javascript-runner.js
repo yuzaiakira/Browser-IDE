@@ -3,15 +3,25 @@ export function runJavaScriptInSandbox({ frame, windowObject, code, stdin = "", 
     let settled = false;
     let timeoutId;
     let cancelFallback;
-    const workerProgram = `self.onmessage = async () => {
+    const workerProgram = `
+      const inputText = ${JSON.stringify(String(stdin ?? "").slice(0, 65536))};
+      const inputLines = inputText ? inputText.replace(/\\r\\n/g, "\\n").split("\\n") : [];
+      const pendingReaders = [];
+      self.stdin = inputText;
+      self.readLine = () => inputLines.length ? inputLines.shift() : new Promise((resolve) => pendingReaders.push(resolve));
+      self.addEventListener("message", (event) => {
+        if (event.data?.type !== "stdin") return;
+        const lines = String(event.data.text ?? "").replace(/\\r\\n/g, "\\n").split("\\n").slice(0, 64);
+        for (const line of lines) {
+          const next = pendingReaders.shift();
+          if (next) next(line); else if (inputLines.length < 64) inputLines.push(line);
+        }
+      });
+      const execute = async () => {
       let failed = false;
       let outputBytes = 0;
       let outputLimited = false;
       const maxOutputBytes = ${Math.max(1024, Math.min(10_000_000, Number(maxOutputBytes) || 1_000_000))};
-      const inputText = ${JSON.stringify(String(stdin ?? ""))};
-      const inputLines = inputText.replace(/\\r\\n/g, "\\n").split("\\n");
-      self.stdin = inputText;
-      self.readLine = () => inputLines.length ? inputLines.shift() : null;
       const format = (value) => {
         if (value instanceof Error) return value.stack || value.name + ": " + value.message;
         try { return typeof value === "string" ? value : JSON.stringify(value, null, 2) ?? String(value); }
@@ -36,7 +46,8 @@ export function runJavaScriptInSandbox({ frame, windowObject, code, stdin = "", 
       try { await (async () => { ${String(code)}\n })(); }
       catch (error) { failed = true; send("error", [error.stack || error.message || error]); }
       postMessage({ done: true, exitCode: failed ? 1 : 0 });
-    };`;
+      };
+      self.addEventListener("message", (event) => { if (event.data?.type === "run") void execute(); });`;
     const workerLiteral = JSON.stringify(workerProgram).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
     const srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none"><script>
       const runId = ${JSON.stringify(runId)};
@@ -46,6 +57,10 @@ export function runJavaScriptInSandbox({ frame, windowObject, code, stdin = "", 
       let workerUrl = null;
       addEventListener("message", (event) => {
         if (event.source !== parent || event.data?.source !== "browser-ide-runtime-control" || event.data.runId !== runId) return;
+        if (event.data.type === "stdin") {
+          if (worker) worker.postMessage({ type: "stdin", text: String(event.data.text ?? "").slice(0, 4096) });
+          return;
+        }
         release();
         parent.postMessage({ source: "browser-ide-runtime", runId, done: true, canceled: true, exitCode: 130 }, "*");
       });
@@ -69,11 +84,17 @@ export function runJavaScriptInSandbox({ frame, windowObject, code, stdin = "", 
         parent.postMessage({ source: "browser-ide-runtime", runId, done: true, exitCode: 1 }, "*");
       }
     </script>`;
+    const sendInput = (text) => {
+      if (settled || !isActive()) return false;
+      frame.contentWindow.postMessage({ source: "browser-ide-runtime-control", runId, type: "stdin", text: String(text ?? "").slice(0, 4096) }, "*");
+      return true;
+    };
     const cleanup = () => {
       windowObject.removeEventListener("message", handler);
       clearTimeout(timeoutId);
       clearTimeout(cancelFallback);
       if (run?.cancel === cancel) run.cancel = null;
+      if (run?.sendInput === sendInput) run.sendInput = null;
     };
     const settle = (value) => {
       if (settled) return;
@@ -96,7 +117,7 @@ export function runJavaScriptInSandbox({ frame, windowObject, code, stdin = "", 
       const type = event.data.level === "error" ? "error" : event.data.level === "info" ? "info" : "output";
       onOutput((event.data.args || []).join(" "), type);
     };
-    if (run) run.cancel = cancel;
+    if (run) { run.cancel = cancel; run.sendInput = sendInput; }
     windowObject.addEventListener("message", handler);
     frame.srcdoc = srcdoc;
     timeoutId = setTimeout(() => {

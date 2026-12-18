@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const pyodideDirectory = fileURLToPath(new URL("./node_modules/pyodide/", import.meta.url));
 const pyodideAssets = new Map([
+  ["pyodide.mjs", "text/javascript"],
   ["pyodide.asm.js", "text/javascript"],
   ["pyodide.asm.wasm", "application/wasm"],
   ["python_stdlib.zip", "application/zip"],
@@ -14,6 +15,9 @@ const pyodideAssets = new Map([
 export default defineConfig({
   base: "./",
   publicDir: "public",
+  resolve: {
+    alias: [{ find: /^vm$/, replacement: fileURLToPath(new URL("./src/runtime/browser-vm-unavailable.js", import.meta.url)) }]
+  },
   build: {
     target: "es2022",
     manifest: true,

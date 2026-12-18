@@ -1,9 +1,9 @@
-import { loadPyodide } from "pyodide";
 import { PYODIDE_VERSION } from "./python-version.js";
 
 const PYODIDE_BASE = import.meta.env.DEV
   ? new URL("/pyodide/", self.location.href).href
   : new URL("../pyodide/", self.location.href).href;
+const PYODIDE_MODULE = new URL("pyodide.mjs", PYODIDE_BASE).href;
 const PYODIDE_PACKAGE_BASE = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`;
 const MAX_OUTPUT_BYTES = 256 * 1024;
 let pyodidePromise;
@@ -11,7 +11,7 @@ let packageIndexPromise;
 
 function loadPyodideRuntime() {
   if (!pyodidePromise) {
-    pyodidePromise = loadPyodide({ indexURL: PYODIDE_BASE });
+    pyodidePromise = import(PYODIDE_MODULE).then(({ loadPyodide }) => loadPyodide({ indexURL: PYODIDE_BASE }));
     pyodidePromise.catch(() => { pyodidePromise = null; });
   }
   return pyodidePromise;

@@ -1,6 +1,6 @@
 import { extension, fileName, normalizePath, parentPath } from "../shared/paths.js";
 import { isBinaryContent, toBase64 } from "../shared/files.js";
-import { createBrowserImportMap, packageNameFromSpecifier, readWorkspacePackage } from "../workspace/browser-dependencies.js";
+import { createBrowserImportMap, nodeBuiltinName, packageNameFromSpecifier, readWorkspacePackage } from "../workspace/browser-dependencies.js";
 
 const isFile = (entry) => entry?.kind === "file";
 const escapeAttribute = (value) => String(value).replace(/[&<>"']/g, (character) => ({
@@ -186,6 +186,11 @@ export function getPreviewDiagnostics(entries, activeEntry = null, { bundled = f
     const specifiers = script.content.matchAll(/\b(?:import|export)\s+(?:[^;'"`]*?\s+from\s*)?["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)/g);
     for (const match of specifiers) {
       const specifier = match[1] || match[2];
+      const builtin = nodeBuiltinName(specifier);
+      if (builtin) {
+        diagnostics.add(`Node.js built-in module "${builtin}" is not supported in this browser runtime.`);
+        continue;
+      }
       const packageName = packageNameFromSpecifier(specifier);
       if (packageName && !Object.hasOwn(packageInfo.dependencies, packageName)) {
         diagnostics.add(`Preview package "${packageName}" is imported but not declared in package.json.`);

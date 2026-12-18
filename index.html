@@ -116,7 +116,7 @@
             <div id="source-list" class="source-list"></div>
             <section class="package-panel" aria-label="Browser package management">
               <div class="git-heading"><strong>Browser packages</strong></div>
-              <p class="git-description">Add exact versions. Builds resolve declared npm packages through esm.sh; the first build needs network access.</p>
+              <p class="git-description">Add exact versions. Browser builds use esm.sh bundles, record fetched module integrity in browser-ide.lock.json, and reuse cached modules offline. Node.js-only modules are rejected.</p>
               <label class="git-input"><span>Package name</span><input id="package-name" type="text" autocomplete="off" placeholder="@scope/package" /></label>
               <label class="git-input"><span>Exact version</span><input id="package-version" type="text" inputmode="decimal" autocomplete="off" placeholder="1.2.3" /></label>
               <button class="outline-button full" data-action="add-package">Add dependency</button>
@@ -206,8 +206,11 @@
             </div>
             <div class="console-body" id="console-body">
               <div class="stdin-panel">
-                <div class="stdin-heading"><span>Program input</span><span>stdin · optional</span></div>
-                <textarea id="stdin-input" spellcheck="false" placeholder="Enter input here. Each line is sent to the program when it starts."></textarea>
+                <div class="stdin-heading"><span>Program input</span><span>preloaded input · JavaScript can read while running</span></div>
+                <div class="stdin-controls">
+                  <textarea id="stdin-input" aria-label="Program input" spellcheck="false" placeholder="Enter lines before starting, or send a line to a running JavaScript program."></textarea>
+                  <button class="outline-button" type="button" data-action="send-stdin" aria-label="Send input to running program">Send</button>
+                </div>
               </div>
               <div id="console-output" class="console-output" aria-live="polite">
                 <div class="console-welcome"><span class="console-prompt">›</span> Run a file to open its terminal output here.</div>
@@ -244,9 +247,9 @@
                   <button class="outline-button" data-action="debug-step-out" disabled>Step out</button>
                   <button class="outline-button" data-action="debug-stop" disabled>Stop</button>
                 </div>
-                <p id="debug-location" role="status">Debug an ES5 JavaScript file to inspect execution.</p>
+                <p id="debug-location" role="status">Debug a JavaScript or TypeScript file to inspect execution.</p>
                 <div class="debug-columns"><section><h3>Call stack</h3><ol id="debug-call-stack"></ol></section><section><h3>Variables</h3><dl id="debug-variables"></dl></section></div>
-                <p class="debug-limit">Debugger scope: ECMAScript 5 syntax, isolated from the preview and workspace APIs.</p>
+                <p class="debug-limit">The isolated interpreter accepts a supported single-file JavaScript/TypeScript subset. TypeScript and modern syntax are downlevelled with source locations mapped back to the editor. Imports, JSX, browser/Node APIs, and unsupported language semantics are unavailable.</p>
               </section>
             </div>
           </section>
@@ -335,6 +338,20 @@
               <div><span class="runtime-dot remote"></span><strong>C · C++ · Java</strong><small>Remote bridge</small></div>
               <div><span class="runtime-dot remote"></span><strong>Go · Rust · Ruby</strong><small>Remote bridge</small></div>
             </div>
+            <section class="runtime-card pwa-card" aria-label="Offline app and storage">
+              <span class="eyebrow">Offline app</span>
+              <h3>Install and manage offline resources</h3>
+              <p>The app shell is cached separately from downloaded compilers, runtimes, and packages. Clearing optional caches never deletes projects or settings.</p>
+              <div class="python-package-actions">
+                <button id="pwa-install" class="outline-button" type="button" aria-label="Install Browser IDE">Install app</button>
+                <button id="pwa-storage-refresh" class="outline-button" type="button">Check storage</button>
+                <button id="pwa-cache-clear" class="outline-button" type="button">Clear optional caches</button>
+                <button id="pwa-update-reload" class="outline-button" type="button" hidden>Reload updated app</button>
+              </div>
+              <div id="pwa-install-status" class="git-output" role="status" aria-live="polite">Checking install availability…</div>
+              <div id="pwa-update-status" class="git-output" role="status" aria-live="polite">Updates are checked by the browser service worker.</div>
+              <div id="pwa-storage-status" class="git-output" role="status" aria-live="polite">Select Check storage to inspect app-owned caches and origin usage.</div>
+            </section>
           </div>
         </aside>
       </main>
@@ -385,7 +402,7 @@
           <label class="setting-row" for="shortcut-run"><span><strong>Run or stop active file</strong></span><input id="shortcut-run" type="text" autocomplete="off" spellcheck="false" /></label>
           <label class="setting-row" for="shortcut-close-tab"><span><strong>Close active tab</strong></span><input id="shortcut-close-tab" type="text" autocomplete="off" spellcheck="false" /></label>
           <div class="setting-row shortcut-settings-actions"><span id="shortcut-status" role="status" aria-live="polite">No shortcut conflicts.</span><button class="outline-button" data-action="shortcuts-reset">Restore shortcut defaults</button><button class="outline-button" data-action="save-shortcuts">Save shortcuts</button></div>
-          <div class="setting-row settings-transfer-row"><div><strong>Settings backup</strong><small>Import or export editor, shortcut, and preview preferences. Runtime endpoints and credentials are excluded.</small></div><div class="settings-transfer-actions"><button class="outline-button" data-action="export-settings">Export JSON</button><button class="outline-button" data-action="import-settings">Import JSON</button><input id="settings-import-file" type="file" accept="application/json,.json" hidden /></div></div>
+          <div class="setting-row settings-transfer-row"><div><strong>Settings and layout backup</strong><small>Import or export editor, shortcut, preview, and current workspace layout preferences. Runtime endpoints and credentials are excluded.</small></div><div class="settings-transfer-actions"><button class="outline-button" data-action="export-settings">Export JSON</button><button class="outline-button" data-action="import-settings">Import JSON</button><input id="settings-import-file" type="file" accept="application/json,.json" hidden /></div></div>
           <div class="setting-row"><div><strong>Panel layout</strong><small>Resize panels with their handles, or use arrow keys when a handle is focused.</small></div><button class="outline-button" data-action="reset-panel-layout">Restore defaults</button></div>
           <div class="setting-row"><div><strong>Preview viewport</strong><small>Choose Responsive, Desktop, Tablet, Mobile, or custom dimensions from the Preview toolbar.</small></div><button class="outline-button" data-action="reset-preview-viewport">Restore</button></div>
           <div class="setting-row"><div><strong>Local persistence</strong><p>Projects, editor history, selection, and scroll positions stay in this browser.</p></div><span class="setting-state good">Enabled</span></div>

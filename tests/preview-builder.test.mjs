@@ -125,3 +125,11 @@ test("preview reports undeclared and invalid browser package dependencies", () =
   assert.ok(diagnostics.some((message) => /not declared in package\.json/.test(message)));
   assert.ok(diagnostics.some((message) => /pinned version/.test(message)));
 });
+
+test("preview gives actionable diagnostics for Node.js built-in imports", () => {
+  const entries = [
+    { path: "index.html", kind: "file", content: '<!doctype html><script type="module" src="./main.js"></script>' },
+    { path: "main.js", kind: "file", content: 'import { readFile } from "node:fs/promises"; console.log(readFile);' }
+  ];
+  assert.ok(getPreviewDiagnostics(entries, entries[0]).some((message) => message.includes('Node.js built-in module "fs/promises" is not supported')));
+});

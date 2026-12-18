@@ -64,6 +64,36 @@ export function createPanelLayoutController({ workspace, mainColumn, state, wind
     return { sidebar: current("sidebar"), right: current("right"), console: current("console") };
   }
 
+  function exportPreferences() {
+    return {
+      ...snapshot(),
+      sidebarCollapsed: workspace.querySelector(".sidebar")?.classList.contains("is-hidden") || false,
+      rightCollapsed: workspace.querySelector(".right-panel")?.classList.contains("is-hidden") || false
+    };
+  }
+
+  function importPreferences(preferences) {
+    if (!preferences || typeof preferences !== "object") throw new Error("Workspace layout preferences are invalid.");
+    const sizes = { sidebar: preferences.sidebar, right: preferences.right, console: preferences.console };
+    for (const [name, value] of Object.entries(sizes)) {
+      if (!Number.isInteger(value)) throw new Error(`Workspace ${name} panel size must be an integer.`);
+    }
+    state.project.workspaceState = {
+      ...(state.project.workspaceState || {}),
+      panelSizes: sizes,
+      panelVisibility: {
+        sidebarCollapsed: preferences.sidebarCollapsed === true,
+        rightCollapsed: preferences.rightCollapsed === true
+      }
+    };
+    restoredProjectId = state.project.id;
+    for (const [name, value] of Object.entries(sizes)) apply(name, value);
+    workspace.querySelector(".sidebar")?.classList.toggle("is-hidden", preferences.sidebarCollapsed === true);
+    workspace.querySelector(".right-panel")?.classList.toggle("is-hidden", preferences.rightCollapsed === true);
+    persist();
+    return exportPreferences();
+  }
+
   function persist() {
     if (!state.project) return;
     const previous = state.project.workspaceState || {};
@@ -170,6 +200,8 @@ export function createPanelLayoutController({ workspace, mainColumn, state, wind
     apply,
     bounds,
     snapshot,
+    exportPreferences,
+    importPreferences,
     persist,
     restoreForProject,
     resetLayout,

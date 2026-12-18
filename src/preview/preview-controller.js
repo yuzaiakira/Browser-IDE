@@ -1,6 +1,5 @@
 import { fileName } from "../shared/paths.js";
 import { resolveWorkspacePage } from "./navigation.js";
-import { findPreviewPage } from "./preview-builder.js";
 
 /** Owns the asynchronous preview build lifecycle and prevents stale builds from winning. */
 export function createPreviewController({
@@ -14,8 +13,10 @@ export function createPreviewController({
   switchRightTab,
   showPreview,
   uid,
+  persistPackageLock = () => {},
   updateHistory = () => {},
   loadBundler = () => import("../build/browser-bundler.js"),
+  loadPreviewTools = () => import("./preview-builder.js"),
   parseDocument = (html) => new DOMParser().parseFromString(html, "text/html")
 }) {
   let activeController = null;
@@ -24,6 +25,10 @@ export function createPreviewController({
   let currentRoute = null;
   let history = [];
   let historyIndex = -1;
+
+  async function previewTools() {
+    return loadPreviewTools();
+  }
 
   async function renderEntry(activeEntry, route = null, signal = null) {
     activeController?.abort();
@@ -49,19 +54,25 @@ export function createPreviewController({
           onProgress: (message) => setStatus(message, "info")
         });
         if (controller.signal.aborted) return 1;
+        if (output.lockfile) persistPackageLock(output.lockfile);
         for (const warning of output.warnings) appendConsole(`Build warning: ${warning}`, "info");
         appendConsole(`Built ${output.inputCount} modules (${output.outputBytes.toLocaleString()} bytes).`, "success");
       }
       if (controller.signal.aborted) return 1;
       state.previewNonce = uid();
       const activeRoute = route || { path: activeEntry?.path || "", search: "", hash: "" };
-      const previewDocument = buildPreviewDocument(entries, activeEntry, output, state.previewNonce, activeRoute);
+      const tools = await previewTools();
+      if (controller.signal.aborted) return 1;
+      const buildDocument = buildPreviewDocument || tools.buildPreviewDocument;
+      const diagnosticsForPreview = getPreviewDiagnostics || tools.getPreviewDiagnostics;
+      const findPreviewPage = tools.findPreviewPage;
+      const previewDocument = buildDocument(entries, activeEntry, output, state.previewNonce, activeRoute);
       const previewTitle = parseDocument(previewDocument).title || fileName(activeEntry?.path || "local");
       switchRightTab("preview");
       showPreview(previewDocument, previewTitle, activeRoute);
       currentEntry = findPreviewPage(entries, activeEntry) || activeEntry;
       currentRoute = { path: currentEntry?.path || activeRoute.path, search: activeRoute.search || "", hash: activeRoute.hash || "" };
-      for (const diagnostic of getPreviewDiagnostics(entries, activeEntry, { bundled: Boolean(output) })) {
+      for (const diagnostic of diagnosticsForPreview(entries, activeEntry, { bundled: Boolean(output) })) {
         appendConsole(`Preview warning: ${diagnostic}`, "info");
       }
       return 0;

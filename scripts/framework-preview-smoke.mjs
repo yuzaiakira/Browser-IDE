@@ -10,7 +10,7 @@ import { activatePreviewButton } from "./cdp-preview-interaction.mjs";
 import { startGitHttpTestServer } from "./git-http-test-server.mjs";
 
 const root = path.resolve("dist");
-const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".webmanifest": "application/manifest+json", ".wasm": "application/wasm" };
+const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".webmanifest": "application/manifest+json", ".wasm": "application/wasm" };
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, "http://localhost");
@@ -54,7 +54,7 @@ try {
       message.error ? reject(new Error(`${method}: ${message.error.message}`)) : resolve(message.result);
     }
   });
-  await command("Runtime.enable"); await command("Page.enable"); await command("Log.enable");
+  await command("Runtime.enable"); await command("Page.enable"); await command("Log.enable"); await command("Network.enable");
   await waitFor(() => evaluate("Boolean(document.querySelector('#editor .cm-editor')) && document.querySelector('#status-message')?.textContent === 'Ready'"), Boolean, 20000);
 
   await evaluate("document.querySelector('[data-panel=\"source\"]').click(); document.querySelector('#package-name').value='dayjs'; document.querySelector('#package-version').value='1.11.13'; document.querySelector('[data-action=\"add-package\"]').click()");
@@ -150,16 +150,40 @@ try {
   await replaceEditorText(reactSource);
   assert.ok(await evaluate("document.querySelector('#editor .cm-content').innerText.includes('dayjs')"), "React editor contains the external dependency import before building");
   await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"index.html\"]')?.click(); document.querySelector('[data-action=\"run\"]')?.click()");
-  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("React Framework Smoke"), 12000)
+  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("index.html"), 12000)
     .catch(async () => { throw await previewFailure("React"); });
   await waitFor(() => evaluate("document.querySelector('#console-output').innerText"), (output) => output.includes("React is running") && output.includes("Date 2024-01-02") && output.includes("Clicks: 0"), 15000)
     .catch(async () => { throw await previewFailure("React render"); });
+  const reactLock = await waitFor(() => evaluate("new Promise((resolve,reject)=>{const request=indexedDB.open('browser-ide-store');request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const projectId=localStorage.getItem('browser-ide-last-project');const read=db.transaction('projects','readonly').objectStore('projects').get(projectId);read.onsuccess=()=>resolve(read.result.entries.find((entry)=>entry.path==='browser-ide.lock.json')?.content||null);read.onerror=()=>reject(read.error)}})"), Boolean, 10000);
+  const parsedReactLock = JSON.parse(reactLock);
+  assert.equal(parsedReactLock.dependencies.dayjs.version, "1.11.13");
+  assert.ok(parsedReactLock.modules.some((module) => module.requested.includes("dayjs@1.11.13") && module.integrity.startsWith("sha256-")), "external package modules are locked by resolved URL and SHA-256 integrity");
+  await command("Network.setBlockedURLs", { urls: ["https://esm.sh/*"] });
+  await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"index.html\"]')?.click(); document.querySelector('[data-action=\"run\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#console-output').innerText"), (output) => output.includes("Date 2024-01-02") && output.includes("Clicks: 0"), 15000)
+    .catch(async () => { throw await previewFailure("offline cached React package build"); });
+  await command("Network.setBlockedURLs", { urls: [] });
   await clickFrameButton();
   await waitFor(() => evaluate("document.querySelector('#console-output').innerText"), (output) => output.includes("Clicks: 1"), 5000);
+  await evaluate("document.querySelector('[data-panel=\"source\"]').click(); document.querySelector('[data-action=\"remove-package\"][data-package-name=\"dayjs\"]').click()");
+  await waitFor(() => evaluate("document.querySelector('#package-dependencies').innerText"), (text) => !text.includes("dayjs"), 5000);
+  const removedLock = await waitFor(() => evaluate("new Promise((resolve,reject)=>{const request=indexedDB.open('browser-ide-store');request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result;const projectId=localStorage.getItem('browser-ide-last-project');const read=db.transaction('projects','readonly').objectStore('projects').get(projectId);read.onsuccess=()=>resolve(read.result.entries.find((entry)=>entry.path==='browser-ide.lock.json')?.content||null);read.onerror=()=>reject(read.error)}})"), (value) => value === null, 10000);
+  assert.equal(removedLock, null, "removing a dependency invalidates the old lockfile before the next build");
+
+  await createProject("Node Built-in Rejection", "react");
+  await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"src/App.jsx\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#breadcrumbs').innerText"), (path) => path.includes("src/App.jsx"), 5000);
+  await waitFor(() => evaluate("Boolean(document.querySelector('#editor .cm-editor'))"), Boolean, 5000);
+  await evaluate("document.querySelector('#editor .cm-content')?.focus()");
+  await replaceEditorText('import { readFile } from "node:fs/promises"; export default function App() { return <p>{String(readFile)}</p>; }');
+  assert.ok(await evaluate("document.querySelector('#editor .cm-content').innerText.includes('node:fs/promises')"), "unsupported Node built-in import is present in the test fixture");
+  await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"index.html\"]')?.click(); document.querySelector('[data-action=\"run\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#console-output').innerText"), (output) => output.includes('Node.js built-in module "fs/promises" is not supported'), 10000)
+    .catch(async () => { throw new Error(`Node.js built-in rejection was not actionable: ${JSON.stringify(await evaluate("({output:document.querySelector('#console-output').innerText,status:document.querySelector('#status-message').textContent})"))}`); });
 
   await createProject("Vue Framework Smoke", "vue");
   await evaluate("document.querySelector('#file-tree .tree-row[data-path=\"index.html\"]')?.click(); document.querySelector('[data-action=\"run\"]')?.click()");
-  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("Vue Framework Smoke"), 12000)
+  await waitFor(() => evaluate("document.querySelector('#preview-address').textContent"), (address) => address.includes("index.html"), 12000)
     .catch(async () => { throw await previewFailure("Vue"); });
   await waitFor(() => evaluate("document.querySelector('#console-output').innerText"), (output) => output.includes("Vue is running") && output.includes("Clicks: 0"), 8000)
     .catch(async () => { throw await previewFailure("Vue render"); });
@@ -178,7 +202,7 @@ try {
   assert.equal(expectedAuthChallenge.length, 1, "the controlled Git server challenges the browser client once before token auth succeeds");
   const unexpectedErrors = errors.filter((message) => !message.includes("401 (Unauthorized)"));
   assert.deepEqual(unexpectedErrors, [], `framework preview emitted unexpected browser errors: ${unexpectedErrors.join("; ")}`);
-  console.log("Chromium framework preview smoke passed: TypeScript definition/reference/rename actions, React/Vue execution, and an authenticated browser Git clone through local CORS-enabled smart HTTP.");
+  console.log("Chromium framework preview smoke passed: TypeScript navigation, React/Vue execution, SHA-256 package lock and offline cache reuse, Node.js built-in rejection, and authenticated browser Git clone through local smart HTTP.");
 } finally {
   socket?.close();
   if (browser?.pid) {
