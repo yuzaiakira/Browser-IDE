@@ -78,7 +78,7 @@ Latest local production build:
 | TypeScript standard-library declarations, loaded on demand | 1,854,456 B | 273,978 B |
 | esbuild WebAssembly, loaded for browser builds | 13,978,850 B | 3,801,420 B |
 
-The TypeScript compiler and its declaration files, esbuild WebAssembly and Pyodide resources are deferred from the static shell. One TypeScript compiler copy now serves both diagnostics and transpilation in a worker. Vite’s large-chunk warning remains visible. Against the prior reported baseline, shell and editor-ready graphs grew as editor/runtime features were added; see [the audit](docs/PROJECT_AUDIT.md) and [progress record](docs/PROGRESS.md) for before/after numbers and attribution.
+The TypeScript compiler and its declaration files, esbuild WebAssembly and Pyodide resources are deferred from the static shell. One TypeScript compiler copy now serves both diagnostics and transpilation in a worker. Vite’s large-chunk warning remains visible. Against the measurements supplied for this iteration, shell, editor-ready, and deferred transfer all increased; see [the audit](docs/PROJECT_AUDIT.md) and [progress record](docs/PROGRESS.md) for exact before/after numbers.
 
 ## GitHub Pages
 

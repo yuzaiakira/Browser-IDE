@@ -36,14 +36,14 @@ Updated 2026-12-18. This continuation started at `c8572df1bd03e3397110f2f830afd6
 
 | Graph | Previous reported baseline | Current build |
 | --- | ---: | ---: |
-| Static shell | 131,032 B / 38,673 gzip B | 272,398 B / 78,024 gzip B |
-| First editor-ready graph | 454,592 B / 142,628 gzip B | 665,365 B / 203,847 gzip B |
-| Deferred assets | 4,395,834 B / 1,289,747 gzip B | 37,268,262 B / 12,129,409 gzip B |
-| TypeScript analysis/transpilation worker | 3,479,653 B / 972,409 gzip B | 3,500,580 B / 977,302 gzip B |
+| Static shell | 199,817 B / 57,296 gzip B | 272,398 B / 78,024 gzip B |
+| First editor-ready graph | 592,784 B / 183,116 gzip B | 665,365 B / 203,847 gzip B |
+| Deferred assets | 35,380,682 B / 11,845,031 gzip B | 37,268,262 B / 12,129,409 gzip B |
+| TypeScript analysis/transpilation worker | 3,479,682 B / 980,250 gzip B | 3,500,580 B / 977,302 gzip B |
 | TypeScript standard-library declarations | n/a | 1,854,456 B / 273,978 gzip B; loaded on demand |
 | esbuild WebAssembly | n/a | 13,978,850 B / 3,801,420 gzip B; loaded for browser builds |
 
-The TypeScript compiler, declarations, esbuild and Python runtime remain lazy; Chromium confirms these are absent from initial startup. The build warnings remain visible. Shell/editor graphs increased from the previous reported baseline; no size reduction is claimed.
+The TypeScript compiler, declarations, esbuild and Python runtime remain lazy; Chromium confirms these are absent from initial startup. The build warnings remain visible. Against the measurements supplied for this iteration, shell transfer grew by 72,581 raw / 20,728 gzip bytes, editor-ready transfer by 72,581 raw / 20,731 gzip bytes, and deferred transfer by 1,887,580 raw / 284,378 gzip bytes. This UI/controller pass did not reduce transfer size.
 
 ## Remaining feasible work and platform limits
 

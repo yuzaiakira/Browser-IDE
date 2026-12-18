@@ -54,13 +54,13 @@ Residual risk remains: third-party package content is still code the user choose
 
 | Graph | Previous baseline | Current build |
 | --- | ---: | ---: |
-| Static shell | 131,032 B / 38,673 gzip B | 272,398 B / 78,024 gzip B |
-| Editor-ready graph | 454,592 B / 142,628 gzip B | 665,365 B / 203,847 gzip B |
-| Deferred graph | 4,395,834 B / 1,289,747 gzip B | 37,268,262 B / 12,129,409 gzip B |
+| Static shell | 199,817 B / 57,296 gzip B | 272,398 B / 78,024 gzip B |
+| Editor-ready graph | 592,784 B / 183,116 gzip B | 665,365 B / 203,847 gzip B |
+| Deferred graph | 35,380,682 B / 11,845,031 gzip B | 37,268,262 B / 12,129,409 gzip B |
 | TypeScript analysis/transpilation worker | 3,479,653 B / 972,409 gzip B | 3,500,580 B / 977,302 gzip B |
 | TypeScript standard-library declarations | n/a | 1,854,456 B raw / 273,978 gzip B; loaded only on semantic-check request |
 
-The app shell/editor graph increased. Deferred size primarily reflects 13,978,850 bytes of esbuild WASM, local Pyodide WASM/stdlib, the TypeScript worker, and standard-library declarations. Chromium confirmed these TypeScript resources are not requested at startup. The existing compiler and analysis share the worker, avoiding an extra compiler copy. Startup and deferred measures are distinct in `scripts/measure-build.mjs`; Vite warnings remain enabled.
+Against the measurements supplied for this iteration, shell transfer grew by 72,581 raw / 20,728 gzip bytes, editor-ready transfer by 72,581 raw / 20,731 gzip bytes, and deferred transfer by 1,887,580 raw / 284,378 gzip bytes. Deferred size primarily reflects 13,978,850 bytes of esbuild WASM, local Pyodide WASM/stdlib, the TypeScript worker, and standard-library declarations. Chromium confirmed these TypeScript resources are not requested at startup. The existing compiler and analysis share the worker, avoiding an extra compiler copy. Startup and deferred measures are distinct in `scripts/measure-build.mjs`; Vite warnings remain enabled.
 
 ## Workflow and release constraints
 
