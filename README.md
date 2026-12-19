@@ -58,9 +58,9 @@ The production browser scripts serve the build under `/Browser-IDE/`. Chromium c
 
 | Graph | Raw | Gzip |
 | --- | ---: | ---: |
-| Static shell: HTML, entry JavaScript, CSS | 235,779 B | 65,898 B |
-| First editor-ready graph | 629,846 B | 192,651 B |
-| Optional deferred assets | 37,340,269 B | 12,158,049 B |
+| Static shell: HTML, entry JavaScript, CSS | 236,564 B | 66,168 B |
+| First editor-ready graph | 630,631 B | 192,916 B |
+| Optional deferred assets | 37,341,488 B | 12,158,417 B |
 | TypeScript analysis/transpilation worker | 3,501,290 B | 977,421 B |
 | TypeScript standard-library declarations | 1,854,456 B | 273,978 B |
 | esbuild WebAssembly | 13,978,850 B | 3,785,500 B |

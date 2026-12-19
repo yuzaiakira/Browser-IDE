@@ -29,9 +29,25 @@ export function runJavaScriptInSandbox({ frame, windowObject, code, stdin = "", 
       };
       const send = (level, values) => {
         const args = values.map(format);
-        const size = args.reduce((sum, item) => sum + new TextEncoder().encode(item).length, 0);
-        if (level !== "error" && outputBytes + size > maxOutputBytes) {
-          if (!outputLimited) { outputLimited = true; postMessage({ level: "info", args: ["Output limit reached; remaining output was discarded."] }); }
+        const message = args.join(" ");
+        const encoder = new TextEncoder();
+        const size = encoder.encode(message).byteLength;
+        if (outputBytes + size > maxOutputBytes) {
+          if (!outputLimited) {
+            outputLimited = true;
+            const notice = "Output limit reached; remaining output was discarded.";
+            const noticeBytes = encoder.encode(notice).byteLength;
+            const remainingBytes = Math.max(0, maxOutputBytes - outputBytes - noticeBytes);
+            const truncated = new TextDecoder().decode(encoder.encode(message).subarray(0, remainingBytes));
+            if (truncated) {
+              outputBytes += encoder.encode(truncated).byteLength;
+              postMessage({ level, args: [truncated] });
+            }
+            if (outputBytes + noticeBytes <= maxOutputBytes) {
+              outputBytes += noticeBytes;
+              postMessage({ level: "info", args: [notice] });
+            }
+          }
           return;
         }
         outputBytes += size;

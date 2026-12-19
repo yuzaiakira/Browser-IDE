@@ -86,6 +86,24 @@ test("remote executor rejects invalid response shapes", async () => {
   ), /invalid response shape/);
 });
 
+test("remote catalog and execution bodies are capped before complete reads", async () => {
+  const oversized = new Response("x".repeat(2_000_001), { headers: { "content-type": "application/json" } });
+  await assert.rejects(discoverRemoteRuntimes({ endpoint: "https://provider.test/run", fetchImpl: async () => oversized }), /Runtime catalog response exceeded the 2 MB safety limit/);
+
+  const streaming = new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("x".repeat(1_100_000)));
+      controller.enqueue(new TextEncoder().encode("x".repeat(1_000_001)));
+      controller.close();
+    }
+  }), { headers: { "content-type": "application/json" } });
+  await assert.rejects(executeRemote(
+    { path: "main.c", content: "int main(void) { return 0; }" },
+    { language: "c" },
+    { endpoint: "https://provider.test/run", fetchImpl: async () => streaming }
+  ), /Executor response exceeded the 2 MB safety limit/);
+});
+
 test("multi-file selection includes related source but excludes binary and unrelated files", () => {
   const active = { path: "src/main.c", kind: "file", content: "#include \"lib.h\"" };
   const files = remoteSourceFiles([

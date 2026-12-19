@@ -1,6 +1,6 @@
 # Browser IDE Project Audit
 
-Updated 2026-12-18 from the current source, build, unit/integration suite, and production browser checks. The detailed 22-task results and evidence are in [ACCEPTANCE_CRITERIA.md](ACCEPTANCE_CRITERIA.md); implementation work and qualification commands are recorded in [PROGRESS.md](PROGRESS.md).
+Updated 2026-12-19 from the current source, build, unit/integration suite, and production browser checks. The detailed 22-task results and evidence are in [ACCEPTANCE_CRITERIA.md](ACCEPTANCE_CRITERIA.md); implementation work and qualification commands are recorded in [PROGRESS.md](PROGRESS.md).
 
 ## Product and architecture
 
@@ -26,21 +26,23 @@ Project source stays in browser storage unless downloaded, synchronized to a dir
 
 Preview content cannot access the IDE origin/storage; external network access is blocked by CSP. Preview messages check the opaque origin, source frame, nonce, type, and message size. CPU execution, Python, analysis, bundling, and debugging use workers with cancellation paths and output bounds. VFS path validation and package URL/version checks are enforced. Dependency checks (`npm audit` and production-only audit) reported zero known vulnerabilities.
 
+The focused December 19 review found three output resource-bound gaps: error-level JavaScript logs bypassed the worker byte cap, the console/Problems DOM had no row/message limit, and remote-provider response bodies were read completely before the previous size check. These are now fixed with shared JavaScript output caps, bounded visible history and per-message truncation, and streamed 2 MB provider/catalog response limits. Regression tests include real Chromium output flood behavior and unit-level oversized streamed responses.
+
 Remaining risks are concrete: browser workers do not expose precise memory quotas; user-selected third-party dependencies remain trusted code; remote provider/Git host policy and CORS are not externally qualified; and native host-directory permission flows have only fixture automation, not manual OS-picker verification. These limits are not described as proof of perfect isolation.
 
 ## Performance and build
 
 The production build completes under the Pages subpath with no Vite warnings. The optional Git/search/debugger/remote/Python UI controllers and runtime orchestration are deferred; Python, TypeScript analysis/declarations, formatter, and esbuild assets are fetched only by their features. Chromium's startup-resource test confirms their absence from initial startup.
 
-The current raw/gzip build-graph estimates are 235,779/65,898 bytes for the shell, 629,846/192,651 bytes for editor-ready, and 37,340,269/12,158,049 bytes for optional assets. This is down by about 39.9 KB raw/12.2 KB gzip from the pre-optimization build in this pass, but still above the supplied baseline. Large optional assets are deferred rather than precached at first install; the TypeScript worker and esbuild WASM remain particularly large.
+The current raw/gzip build-graph estimates are 236,564/66,168 bytes for the shell, 630,631/192,916 bytes for editor-ready, and 37,341,488/12,158,417 bytes for optional assets. The recent output-safety hardening added about 0.8 KB raw/0.27 KB gzip to the shell. The graph remains above the supplied baseline, and Vite emits no warnings. Large optional assets are deferred rather than precached at first install; the TypeScript worker and esbuild WASM remain particularly large.
 
 ## Qualification findings and limits
 
-- `npm ci`, 215 unit/integration tests plus smoke, lint, production build, and both dependency audits pass.
+- `npm ci`, 218 unit/integration tests plus smoke, lint, production build, and both dependency audits pass.
 - Production Chromium exercises storage conflict/recovery, local filesystem adapters, mobile touch workflow, accessibility, runtime cancellation, package/framework builds, debugger, local Git, offline behavior, update migration, and all six target viewports without browser errors.
 - Firefox passes production startup, template, local Git init, and six viewports. WebKitGTK 2.54 passes startup/editor/tree and six viewports; this is not Safari.
 - C/C++/Java/Go/Rust templates compile and execute using installed local compilers in temporary workspaces.
-- The native OS directory picker, physical Safari, real screen reader, physical touch hardware, real PWA installation, live external execution provider, and authenticated GitHub remote were not exercised.
+- The native OS directory picker, physical Safari, real screen reader, 200% zoom, physical touch hardware, real PWA installation, live external execution provider, and authenticated GitHub remote were not exercised.
 - `.github/workflows/deploy-pages.yml` has a sole `workflow_dispatch` trigger and builds/publishes `dist/` if manually invoked by the repository owner. No workflow, remote CI, repository settings, or deployment were changed or executed.
 
 The four remaining partial rows and proposed v1 exclusions are stated in the acceptance matrix. They distinguish actionable performance work from browser/manual verification limits and owner scope decisions.

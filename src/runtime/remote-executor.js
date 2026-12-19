@@ -9,6 +9,46 @@ export const remoteLanguages = Object.freeze({
   shell: { language: "bash", version: "*" }
 });
 export const supportedRemoteLanguages = Object.freeze([...new Set(Object.values(remoteLanguages).map(({ language }) => language))]);
+const MAX_REMOTE_RESPONSE_BYTES = 2_000_000;
+
+async function readRemoteResponseText(response, responseName) {
+  const tooLarge = () => new Error(`${responseName} response exceeded the 2 MB safety limit.`);
+  const declaredLength = Number(response.headers?.get?.("content-length"));
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_REMOTE_RESPONSE_BYTES) {
+    try { await response.body?.cancel?.(); } catch { /* The declared length is enough to reject this response. */ }
+    throw tooLarge();
+  }
+
+  if (!response.body?.getReader) {
+    const text = await response.text();
+    if (new TextEncoder().encode(text).byteLength > MAX_REMOTE_RESPONSE_BYTES) throw tooLarge();
+    return text;
+  }
+
+  const reader = response.body.getReader();
+  const chunks = [];
+  let byteLength = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      byteLength += value.byteLength;
+      if (byteLength > MAX_REMOTE_RESPONSE_BYTES) {
+        try { await reader.cancel(); } catch { /* Stop reading after the configured limit. */ }
+        throw tooLarge();
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    try { await reader.cancel(); } catch { /* The stream may already be closed. */ }
+    throw error;
+  }
+
+  const bytes = new Uint8Array(byteLength);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return new TextDecoder().decode(bytes);
+}
 
 export function deriveRuntimeCatalogEndpoint(endpoint) {
   let url;
@@ -53,13 +93,12 @@ export async function discoverRemoteRuntimes({
       cache: "no-store",
       signal: controller.signal
     });
-    const raw = await response.text();
+    const raw = await readRemoteResponseText(response, "Runtime catalog");
     if (!response.ok) {
       const capability = response.status === 404 || response.status === 405 ? " This endpoint does not expose a compatible runtime catalog." : "";
       const rateLimit = response.status === 429 ? " The provider rate limit was reached." : "";
       throw new Error(`Runtime discovery returned HTTP ${response.status}.${rateLimit}${capability}`);
     }
-    if (raw.length > 2_000_000) throw new Error("Runtime catalog response exceeded the 2 MB safety limit.");
     let data;
     try { data = JSON.parse(raw); }
     catch { throw new Error("Runtime provider returned invalid catalog JSON."); }
@@ -143,7 +182,7 @@ export async function executeRemote(entry, target, { endpoint, stdin, signal, fi
         stdin
       })
     });
-    const raw = await response.text();
+    const raw = await readRemoteResponseText(response, "Executor");
     if (!response.ok) {
       const detail = response.status === 429 ? "The executor rate limit was reached." : raw.slice(0, 180) || "Check the Runtime endpoint.";
       throw new Error(`Executor returned HTTP ${response.status}. ${detail}`);
